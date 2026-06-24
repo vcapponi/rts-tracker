@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RTS Assignment Tracker</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header>
+    <div class="header-title">RTS Assignment Tracker</div>
+    <nav class="tab-nav">
+      <button class="tab-btn active" data-tab="tracker">Tracker</button>
+      <button class="tab-btn" data-tab="timeline">Timeline</button>
+      <button class="tab-btn" data-tab="monthly-load">Monthly Load</button>
+      <button class="tab-btn" data-tab="capacity">Capacity</button>
+    </nav>
+    <a class="export-btn" href="/api/export.xlsx" download>⬇ Export</a>
+  </header>
+
+  <main>
+    <div id="tab-tracker" class="tab-panel active"></div>
+    <div id="tab-timeline" class="tab-panel"></div>
+    <div id="tab-monthly-load" class="tab-panel"></div>
+    <div id="tab-capacity" class="tab-panel"></div>
+  </main>
+
+  <!-- Assignment edit modal -->
+  <div id="modal-overlay" class="modal-overlay hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <span id="modal-title">Edit Assignment</span>
+        <button id="modal-close" class="modal-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <label>Person <input id="f-person" type="text"></label>
+          <label>Account <input id="f-account" type="text"></label>
+          <label>Product <input id="f-product" type="text" placeholder="e.g. Vault, TFE, T&amp;M"></label>
+          <label>Status
+            <select id="f-status">
+              <option value="Definite">Definite</option>
+              <option value="Probable">Probable</option>
+              <option value="Possible">Possible</option>
+              <option value="Delayed">Delayed</option>
+            </select>
+          </label>
+          <label>Start Date <input id="f-start" type="date"></label>
+          <label>End Date <input id="f-end" type="date"></label>
+          <label>Allocation % <input id="f-effort" type="number" min="0" max="100" step="5" placeholder="50"></label>
+          <label>SKU (raw) <input id="f-sku" type="text"></label>
+          <label class="full-width">Notes <input id="f-notes" type="text"></label>
+          <label class="full-width">SFDC Link <input id="f-sfdc" type="text"></label>
+        </div>
+        <div id="modal-error" class="modal-error hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="modal-delete" class="btn btn-danger hidden">Delete</button>
+        <button id="modal-cancel" class="btn btn-secondary">Cancel</button>
+        <button id="modal-save" class="btn btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cell drill-down modal -->
+  <div id="cell-modal-overlay" class="modal-overlay hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <span id="cell-modal-title">Assignments</span>
+        <button id="cell-modal-close" class="modal-close">✕</button>
+      </div>
+      <div class="modal-body" id="cell-modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
