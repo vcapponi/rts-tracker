@@ -243,8 +243,9 @@ async function renderTimeline() {
   today.setHours(0, 0, 0, 0);
   const todayPx = ((today - startMonday) / 86400000) / 7 * WEEK_W;
   const showToday = todayPx >= 0 && todayPx <= totalWeekW;
+  const todayDateLabel = `${today.getDate()} ${today.toLocaleString('en-GB', { month: 'short' })}`;
   const todayLineHTML = showToday
-    ? `<div class="tl-today-line" style="left:${todayPx.toFixed(1)}px" title="Today"></div>`
+    ? `<div class="tl-today-line" style="left:${todayPx.toFixed(1)}px" title="Today: ${todayDateLabel}"></div>`
     : '';
 
   // Build month header spans
@@ -328,7 +329,7 @@ async function renderTimeline() {
           <div class="tl-header-cell sticky tl-col-3">End</div>
           <!-- Week area header: month labels + week ticks + today label -->
           <div class="tl-header-cell tl-weeks-header" style="width:${totalWeekW}px;position:relative;overflow:hidden">
-            <div class="tl-months-row">${monthHeaderHTML}${showToday ? `<div class="tl-today-header" style="left:${todayPx.toFixed(1)}px"></div>` : ''}</div>
+            <div class="tl-months-row">${monthHeaderHTML}${showToday ? `<div class="tl-today-header" style="left:${todayPx.toFixed(1)}px"><span class="tl-today-label">${todayDateLabel}</span></div>` : ''}</div>
             <div class="tl-weeks-row">${weekSubHTML}</div>
           </div>
           <!-- Data rows -->
