@@ -2,8 +2,7 @@
 const state = {
   assignments: [],
   capacityRows: [],
-  activeTab: 'tracker',
-  tracker: { sortCol: 'person', sortDir: 1, filterText: '', filterStatus: '', filterRole: '' },
+  activeTab: 'timeline',
   monthlyLoad: { start: '2026-02', months: 16, mode: 'count' },
   capacity: { start: '2026-06', months: 7, mode: 'count' },
   charts: {},
@@ -94,7 +93,6 @@ function activateTab(name) {
 
 function renderActiveTab() {
   const t = state.activeTab;
-  if (t === 'tracker') renderTracker();
   if (t === 'timeline') renderTimeline();
   if (t === 'monthly-load') renderMonthlyLoad();
   if (t === 'capacity') renderCapacity();
@@ -107,208 +105,6 @@ async function loadAll() {
     api.get('/api/capacity'),
   ]);
   renderActiveTab();
-}
-
-// ══════════════════════════════════════════════════════════════════════════
-// TRACKER TAB
-// ══════════════════════════════════════════════════════════════════════════
-function renderTracker() {
-  const panel = el('tab-tracker');
-  const { sortCol, sortDir, filterText, filterStatus, filterRole } = state.tracker;
-
-  let rows = [...state.assignments];
-
-  if (filterText) {
-    const q = filterText.toLowerCase();
-    rows = rows.filter(a =>
-      a.person.toLowerCase().includes(q) ||
-      a.account.toLowerCase().includes(q) ||
-      (a.product || '').toLowerCase().includes(q)
-    );
-  }
-  if (filterStatus) rows = rows.filter(a => a.status === filterStatus);
-  if (filterRole)   rows = rows.filter(a => a.role === filterRole);
-
-  const colMap = { person: 'person', account: 'account', product: 'product', role: 'role', status: 'status', start_date: 'start_date', end_date: 'end_date' };
-  if (colMap[sortCol]) {
-    rows.sort((a, b) => {
-      const av = a[colMap[sortCol]] ?? '', bv = b[colMap[sortCol]] ?? '';
-      return av < bv ? -sortDir : av > bv ? sortDir : 0;
-    });
-  }
-
-  const cols = [
-    { key: 'person',     label: 'Person' },
-    { key: 'account',    label: 'Account' },
-    { key: 'product',    label: 'Product' },
-    { key: 'role',       label: 'Role' },
-    { key: 'alloc',      label: 'Allocation %' },
-    { key: 'status',     label: 'Status' },
-    { key: 'start_date', label: 'Start' },
-    { key: 'end_date',   label: 'End' },
-    { key: 'notes',      label: 'Notes' },
-    { key: 'actions',    label: '' },
-  ];
-
-  const sortableCols = new Set(['person', 'account', 'product', 'role', 'status', 'start_date', 'end_date']);
-
-  const headerHTML = cols.map(c => {
-    if (c.key === 'actions') return `<th style="width:80px"></th>`;
-    if (!sortableCols.has(c.key)) return `<th>${c.label}</th>`;
-    const arrow = c.key === sortCol ? (sortDir === 1 ? '▲' : '▼') : '⇅';
-    const sorted = c.key === sortCol ? 'sorted' : '';
-    return `<th class="${sorted}" data-sort="${c.key}">${c.label} <span class="sort-arrow">${arrow}</span></th>`;
-  }).join('');
-
-  const bodyHTML = rows.length === 0
-    ? `<tr><td colspan="${cols.length}" class="empty-state">No assignments found</td></tr>`
-    : rows.map(a => {
-        const pct = Math.round((a.effort ?? 0.5) * 100);
-        return `
-          <tr data-id="${a.id}">
-            <td title="${a.person}"><span class="chip chip-person">${a.person}</span></td>
-            <td title="${a.account}">${a.account}</td>
-            <td class="editable-cell" data-field="product" data-id="${a.id}" title="Click to edit">${a.product || ''}</td>
-            <td>${roleChip(a.role)}</td>
-            <td class="editable-cell editable-pct" data-field="effort" data-id="${a.id}" title="Click to edit">${pct}%</td>
-            <td>${statusChip(a.status)}</td>
-            <td>${fmtDate(a.start_date)}</td>
-            <td>${fmtDate(a.end_date)}</td>
-            <td title="${a.notes || ''}">${a.notes || ''}</td>
-            <td>
-              <div class="row-actions">
-                <button class="btn-icon" data-action="edit" data-id="${a.id}" title="Edit all fields">✏</button>
-                <button class="btn-icon" data-action="dup"  data-id="${a.id}" title="Duplicate">⧉</button>
-              </div>
-            </td>
-          </tr>`;
-      }).join('');
-
-  panel.innerHTML = `
-    <div class="tracker-toolbar">
-      <input type="text" id="t-filter" placeholder="Search person / account / product…" value="${filterText}">
-      <select id="t-status">
-        <option value="">All statuses</option>
-        <option value="Definite" ${filterStatus==='Definite'?'selected':''}>Definite</option>
-        <option value="Probable" ${filterStatus==='Probable'?'selected':''}>Probable</option>
-        <option value="Possible" ${filterStatus==='Possible'?'selected':''}>Possible</option>
-        <option value="Delayed"  ${filterStatus==='Delayed'?'selected':''}>Delayed</option>
-      </select>
-      <select id="t-role">
-        <option value="">All roles</option>
-        <option value="RSA"   ${filterRole==='RSA'?'selected':''}>RSA</option>
-        <option value="RSE"   ${filterRole==='RSE'?'selected':''}>RSE</option>
-        <option value="Other" ${filterRole==='Other'?'selected':''}>Other</option>
-      </select>
-      <button class="btn btn-primary" id="btn-add">+ Add Row</button>
-      <span style="margin-left:auto;color:#5f6368;font-size:11px">${rows.length} of ${state.assignments.length} assignments</span>
-    </div>
-    <div class="tracker-table-wrap">
-      <table>
-        <thead><tr>${headerHTML}</tr></thead>
-        <tbody>${bodyHTML}</tbody>
-      </table>
-    </div>`;
-
-  // Toolbar events
-  el('t-filter').addEventListener('input', e => { state.tracker.filterText = e.target.value; renderTracker(); });
-  el('t-status').addEventListener('change', e => { state.tracker.filterStatus = e.target.value; renderTracker(); });
-  el('t-role').addEventListener('change', e => { state.tracker.filterRole = e.target.value; renderTracker(); });
-  el('btn-add').addEventListener('click', () => openModal(null));
-
-  panel.querySelectorAll('th[data-sort]').forEach(th => {
-    th.addEventListener('click', () => {
-      const k = th.dataset.sort;
-      if (state.tracker.sortCol === k) state.tracker.sortDir *= -1;
-      else { state.tracker.sortCol = k; state.tracker.sortDir = 1; }
-      renderTracker();
-    });
-  });
-
-  panel.querySelectorAll('[data-action="edit"]').forEach(btn => {
-    btn.addEventListener('click', e => { e.stopPropagation(); openModal(+btn.dataset.id); });
-  });
-
-  panel.querySelectorAll('[data-action="dup"]').forEach(btn => {
-    btn.addEventListener('click', e => {
-      e.stopPropagation();
-      const a = state.assignments.find(x => x.id === +btn.dataset.id);
-      if (a) openModal(null, { ...a, id: undefined });
-    });
-  });
-
-  // Inline editing for Product and Allocation % cells
-  panel.querySelectorAll('.editable-cell').forEach(cell => {
-    cell.addEventListener('click', () => startInlineEdit(cell));
-  });
-}
-
-function startInlineEdit(cell) {
-  if (cell.querySelector('input')) return;
-  const field = cell.dataset.field;
-  const id = +cell.dataset.id;
-  const currentText = cell.textContent.trim();
-
-  const input = document.createElement('input');
-  input.className = 'inline-edit-input';
-
-  if (field === 'effort') {
-    input.type = 'number';
-    input.min = 0;
-    input.max = 100;
-    input.step = 5;
-    input.value = currentText.replace('%', '');
-    input.style.width = '56px';
-  } else {
-    input.type = 'text';
-    input.value = currentText;
-    input.style.width = '100%';
-  }
-
-  cell.textContent = '';
-  cell.appendChild(input);
-  input.focus();
-  input.select();
-
-  let saved = false;
-
-  const save = async () => {
-    if (saved) return;
-    saved = true;
-    const val = input.value.trim();
-    let body = {};
-    if (field === 'effort') {
-      const pct = parseFloat(val);
-      if (isNaN(pct) || pct < 0 || pct > 100) { cancel(); return; }
-      body.effort = Math.round(pct) / 100;
-    } else {
-      body[field] = val || null;
-    }
-    try {
-      await api.patch(`/api/assignments/${id}`, body);
-      await loadAll();
-    } catch {
-      cancel();
-    }
-  };
-
-  const cancel = () => {
-    saved = true;
-    if (field === 'effort') {
-      cell.textContent = currentText;
-    } else {
-      cell.textContent = currentText;
-    }
-  };
-
-  input.addEventListener('blur', save);
-  input.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); input.blur(); }
-    if (e.key === 'Escape') {
-      input.removeEventListener('blur', save);
-      cancel();
-    }
-  });
 }
 
 // ── Modal ──────────────────────────────────────────────────────────────────
@@ -329,7 +125,11 @@ function openModal(id, prefill = null) {
   el('f-notes').value   = a.notes      || '';
   el('f-sfdc').value    = a.sfdc_link  || '';
   el('modal-delete').classList.toggle('hidden', !id);
+  el('modal-dup').classList.toggle('hidden', !id);
   el('modal-error').classList.add('hidden');
+  // Populate person autocomplete
+  const people = [...new Set(state.assignments.map(x => x.person))].sort();
+  el('person-list').innerHTML = people.map(p => `<option value="${p}">`).join('');
   el('modal-overlay').classList.remove('hidden');
   el('f-person').focus();
 }
@@ -371,16 +171,38 @@ async function deleteModal() {
   await loadAll();
 }
 
+function duplicateModal() {
+  const prefill = {
+    person:     el('f-person').value.trim(),
+    account:    el('f-account').value.trim(),
+    product:    el('f-product').value.trim() || null,
+    sku:        el('f-sku').value.trim(),
+    status:     el('f-status').value,
+    start_date: el('f-start').value || null,
+    end_date:   el('f-end').value   || null,
+    effort:     (parseFloat(el('f-effort').value) || 50) / 100,
+    notes:      el('f-notes').value.trim() || null,
+    sfdc_link:  el('f-sfdc').value.trim()  || null,
+  };
+  closeModal();
+  openModal(null, prefill);
+}
+
 // ══════════════════════════════════════════════════════════════════════════
 // TIMELINE TAB
 // ══════════════════════════════════════════════════════════════════════════
 async function renderTimeline() {
   const panel = el('tab-timeline');
-  panel.innerHTML = '<div class="empty-state">Loading…</div>';
+  panel.innerHTML = '<div class="timeline-toolbar"><div class="empty-state">Loading…</div></div>';
 
   const assignments = await api.get('/api/views/timeline');
   if (!assignments.length) {
-    panel.innerHTML = '<div class="empty-state">No assignments with dates to display.</div>';
+    panel.innerHTML = `
+      <div class="timeline-toolbar">
+        <button class="btn btn-primary" id="tl-add">+ Add Assignment</button>
+      </div>
+      <div class="empty-state">No assignments with dates to display.</div>`;
+    panel.querySelector('#tl-add').addEventListener('click', () => openModal(null));
     return;
   }
 
@@ -475,7 +297,7 @@ async function renderTimeline() {
       const sep = pi === 0 ? ' tl-person-start' : '';
 
       rowsHTML += `
-        <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person">${person}</span>` : ''}</div>
+        <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person">${person}</span><button class="tl-add-person-btn" data-person="${person}" title="Add assignment for ${person}">+</button>` : ''}</div>
         <div class="tl-cell sticky tl-col-1${sep}" title="${assignLabel}">${assignLabel}</div>
         <div class="tl-cell sticky tl-col-2${sep}">${fmtDate(a.start_date)}</div>
         <div class="tl-cell sticky tl-col-3${sep}">${fmtDate(a.end_date)}</div>
@@ -491,8 +313,13 @@ async function renderTimeline() {
   });
 
   panel.innerHTML = `
+    <div class="timeline-toolbar">
+      <button class="btn btn-primary" id="tl-add">+ Add Assignment</button>
+      ${showToday ? `<button class="btn btn-secondary" id="tl-jump-today">Jump to Today</button>` : ''}
+      <span style="margin-left:auto;color:#5f6368;font-size:11px">${assignments.length} assignments · ${Object.keys(byPerson).length} people</span>
+    </div>
     <div class="timeline-wrap">
-      <div class="timeline-scroll">
+      <div class="timeline-scroll" id="tl-scroll">
         <!-- Fixed left header -->
         <div class="tl-grid" style="${gridStyle}">
           <div class="tl-header-cell sticky tl-col-0">Person</div>
@@ -511,6 +338,20 @@ async function renderTimeline() {
     </div>
     <div class="tl-tooltip" id="tl-tooltip"></div>`;
 
+  // Toolbar
+  panel.querySelector('#tl-add').addEventListener('click', () => openModal(null));
+  if (showToday) {
+    panel.querySelector('#tl-jump-today').addEventListener('click', () => scrollToToday());
+  }
+
+  // Per-person "+" buttons
+  panel.querySelectorAll('.tl-add-person-btn').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      openModal(null, { person: btn.dataset.person });
+    });
+  });
+
   // Tooltip
   const tooltip = el('tl-tooltip');
   panel.querySelectorAll('.tl-bar').forEach(bar => {
@@ -519,6 +360,16 @@ async function renderTimeline() {
     bar.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
     bar.addEventListener('click', () => openModal(+bar.dataset.id));
   });
+
+  // Scroll to show today's line centred in the visible area
+  function scrollToToday() {
+    const scrollEl = panel.querySelector('#tl-scroll');
+    if (!scrollEl) return;
+    const stickyWidth = 460; // 120+180+80+80
+    const visibleWidth = scrollEl.clientWidth - stickyWidth;
+    scrollEl.scrollLeft = Math.max(0, todayPx - visibleWidth / 2);
+  }
+  if (showToday) scrollToToday();
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -802,6 +653,7 @@ el('modal-close').addEventListener('click', closeModal);
 el('modal-cancel').addEventListener('click', closeModal);
 el('modal-save').addEventListener('click', saveModal);
 el('modal-delete').addEventListener('click', deleteModal);
+el('modal-dup').addEventListener('click', duplicateModal);
 el('modal-overlay').addEventListener('click', e => { if (e.target === el('modal-overlay')) closeModal(); });
 
 el('cell-modal-close').addEventListener('click', () => el('cell-modal-overlay').classList.add('hidden'));

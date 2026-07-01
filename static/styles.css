@@ -75,7 +75,7 @@ main {
 .tab-panel.active { display: flex; flex-direction: column; }
 
 /* ── Tracker ── */
-.tracker-toolbar {
+.timeline-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -86,25 +86,22 @@ main {
   flex-wrap: wrap;
 }
 
-.tracker-toolbar input[type="text"] {
-  padding: 4px 8px;
+.tl-add-person-btn {
+  margin-left: 4px;
+  padding: 0 5px;
+  height: 18px;
+  font-size: 13px;
+  line-height: 16px;
   border: 1px solid #dadce0;
-  border-radius: 4px;
-  font-size: 12px;
-  width: 140px;
+  border-radius: 3px;
+  background: #fff;
+  color: #1a73e8;
+  cursor: pointer;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 
-.tracker-toolbar select {
-  padding: 4px 6px;
-  border: 1px solid #dadce0;
-  border-radius: 4px;
-  font-size: 12px;
-}
-
-.tracker-table-wrap {
-  flex: 1;
-  overflow: auto;
-}
+.tl-add-person-btn:hover { background: #e8f0fe; border-color: #1a73e8; }
 
 table {
   width: 100%;
