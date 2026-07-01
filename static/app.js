@@ -248,17 +248,23 @@ async function renderTimeline() {
     ? `<div class="tl-today-line" style="left:${todayPx.toFixed(1)}px" title="Today: ${todayDateLabel}"></div>`
     : '';
 
-  // Build month header spans
+  // Build day-accurate month header spans (month boundaries at actual calendar day, not week start)
   const monthSpans = [];
-  let curMonth = null, curSpan = 0, curStart = 0;
-  weeks.forEach((w, i) => {
-    const mo = `${w.getFullYear()}-${String(w.getMonth()+1).padStart(2,'0')}`;
-    if (mo !== curMonth) {
-      if (curMonth) monthSpans.push({ label: fmtMonth(curMonth + '-01'), span: curSpan, start: curStart });
-      curMonth = mo; curSpan = 1; curStart = i;
-    } else { curSpan++; }
-  });
-  if (curMonth) monthSpans.push({ label: fmtMonth(curMonth + '-01'), span: curSpan, start: curStart });
+  {
+    let cursor = new Date(startMonday.getFullYear(), startMonday.getMonth(), 1);
+    while (cursor <= endSunday) {
+      const nextMonth = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
+      const leftPx = Math.max(0, (cursor - startMonday) / 86400000 / 7 * WEEK_W);
+      const rightPx = Math.min((nextMonth - startMonday) / 86400000 / 7 * WEEK_W, totalWeekW);
+      if (rightPx > leftPx) {
+        monthSpans.push({
+          label: fmtMonth(`${cursor.getFullYear()}-${String(cursor.getMonth()+1).padStart(2,'0')}-01`),
+          leftPx, widthPx: rightPx - leftPx,
+        });
+      }
+      cursor = nextMonth;
+    }
+  }
 
   // Group assignments by person
   const byPerson = {};
@@ -270,11 +276,9 @@ async function renderTimeline() {
   const gridStyle = `display:grid;grid-template-columns:120px 180px 80px 80px 1fr`;
 
   // Month header row (spans)
-  const monthHeaderHTML = monthSpans.map(ms => {
-    const left = ms.start * WEEK_W;
-    const w = ms.span * WEEK_W;
-    return `<div class="tl-month-label" style="left:${left}px;width:${w}px">${ms.label}</div>`;
-  }).join('');
+  const monthHeaderHTML = monthSpans.map(ms =>
+    `<div class="tl-month-label" style="left:${ms.leftPx.toFixed(1)}px;width:${ms.widthPx.toFixed(1)}px">${ms.label}</div>`
+  ).join('');
 
   // Week sub-header ticks
   const weekSubHTML = weeks.map((w, i) =>
