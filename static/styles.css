@@ -75,7 +75,7 @@ main {
 .tab-panel.active { display: flex; flex-direction: column; }
 
 /* ── Tracker ── */
-.tracker-toolbar {
+.timeline-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -86,24 +86,30 @@ main {
   flex-wrap: wrap;
 }
 
-.tracker-toolbar input[type="text"] {
-  padding: 4px 8px;
+.tl-add-person-btn {
+  margin-left: 4px;
+  padding: 0 5px;
+  height: 18px;
+  font-size: 13px;
+  line-height: 16px;
   border: 1px solid #dadce0;
-  border-radius: 4px;
-  font-size: 12px;
-  width: 140px;
+  border-radius: 3px;
+  background: #fff;
+  color: #1a73e8;
+  cursor: pointer;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 
-.tracker-toolbar select {
-  padding: 4px 6px;
-  border: 1px solid #dadce0;
-  border-radius: 4px;
-  font-size: 12px;
-}
+.tl-add-person-btn:hover { background: #e8f0fe; border-color: #1a73e8; }
 
-.tracker-table-wrap {
+/* Truncate long person names so the + button is never clipped */
+.tl-col-0 .chip-person {
+  min-width: 0;
   flex: 1;
-  overflow: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 table {
@@ -391,6 +397,18 @@ tr:hover .row-actions { opacity: 1; }
   width: 2px;
   background: #d93025;
   z-index: 2;
+}
+
+.tl-today-label {
+  position: absolute;
+  top: 0;
+  left: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  color: #d93025;
+  white-space: nowrap;
+  line-height: 18px;
+  pointer-events: none;
 }
 
 /* Week span row — one per data row, holds bar and today line */
