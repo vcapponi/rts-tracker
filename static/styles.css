@@ -165,12 +165,8 @@ tr:hover .row-actions { opacity: 1; }
   white-space: nowrap;
 }
 
-.chip-definite  { background: #00ca8e; color: #000; }
-.chip-probable  { background: #60dea9; color: #11734b; }
+.chip-confirmed { background: #00ca8e; color: #000; }
 .chip-possible  { background: #f1fdcd; color: #11734b; }
-.chip-delayed   { background: #ffe9f1; color: #b10202; }
-.chip-rsa       { background: #e8f0fe; color: #1a73e8; }
-.chip-rse       { background: #fce8e6; color: #c5221f; }
 .chip-other     { background: #e8eaed; color: #5f6368; }
 .chip-person    { background: #e8eaed; color: #000; }
 
@@ -544,121 +540,7 @@ tr:hover .row-actions { opacity: 1; }
 
 .heatmap-table tr.total-row td { font-weight: 700; background: #f1f3f4 !important; }
 .heatmap-table td:hover:not(.person-col) { outline: 2px solid #1a73e8; outline-offset: -2px; }
-
-/* ── Capacity ── */
-.capacity-controls {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
-  background: #fff;
-  border-bottom: 1px solid #e0e0e0;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-
-.capacity-wrap {
-  flex: 1;
-  overflow: auto;
-  padding: 12px;
-}
-
-.capacity-blocks {
-  display: flex;
-  gap: 24px;
-  min-width: max-content;
-}
-
-.capacity-block {
-  flex: 1;
-}
-
-.capacity-block h3 {
-  font-size: 13px;
-  font-weight: 700;
-  margin-bottom: 8px;
-  color: #202124;
-}
-
-.capacity-chart-wrap {
-  height: 140px;
-  margin-bottom: 8px;
-}
-
-.capacity-table {
-  border-collapse: collapse;
-  font-size: 12px;
-  width: 100%;
-}
-
-.capacity-table th {
-  background: #f1f3f4;
-  padding: 5px 10px;
-  text-align: center;
-  border: 1px solid #e0e0e0;
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.capacity-table th.row-label {
-  text-align: left;
-  min-width: 160px;
-  position: sticky;
-  left: 0;
-  z-index: 2;
-}
-
-.capacity-table td {
-  border: 1px solid #e0e0e0;
-  padding: 4px 10px;
-  text-align: center;
-  white-space: nowrap;
-  min-width: 70px;
-}
-
-.capacity-table td.row-label {
-  text-align: left;
-  font-weight: 500;
-  background: #fff;
-  position: sticky;
-  left: 0;
-  z-index: 1;
-}
-
-.capacity-table tr.sep-row td { border-top: 2px solid #dadce0; }
-.capacity-table tr.total-row td { font-weight: 700; }
-.capacity-table td.overload { background: #fce8e6 !important; color: #c5221f; font-weight: 700; }
-.capacity-table td.editable-cap {
-  cursor: text;
-  border: 1px dashed #1a73e8;
-}
-.capacity-table td.editable-cap:focus {
-  outline: 2px solid #1a73e8;
-  background: #e8f0fe;
-}
-
-/* ── Toggle ── */
-.toggle-group {
-  display: flex;
-  border: 1px solid #dadce0;
-  border-radius: 4px;
-  overflow: hidden;
-}
-
-.toggle-btn {
-  padding: 4px 10px;
-  background: #fff;
-  border: none;
-  cursor: pointer;
-  font-size: 12px;
-  font-family: inherit;
-  color: #5f6368;
-}
-
-.toggle-btn.active {
-  background: #1a73e8;
-  color: #fff;
-}
+.heatmap-table td.overload { outline: 2px solid #d93025; outline-offset: -2px; color: #c5221f; font-weight: 700; }
 
 /* ── Controls helpers ── */
 .control-label { font-size: 12px; color: #5f6368; white-space: nowrap; }

@@ -1,11 +1,8 @@
 // ── State ──────────────────────────────────────────────────────────────────
 const state = {
   assignments: [],
-  capacityRows: [],
   activeTab: 'timeline',
-  monthlyLoad: { start: '2026-02', months: 16, mode: 'count' },
-  capacity: { start: '2026-06', months: 7, mode: 'count' },
-  charts: {},
+  capacity: { start: '2026-02', months: 16 },
 };
 
 // ── API helpers ────────────────────────────────────────────────────────────
@@ -45,30 +42,17 @@ function fmtMonth(iso) {
 }
 
 function statusChip(s) {
-  const cls = { Definite: 'definite', Probable: 'probable', Possible: 'possible', Delayed: 'delayed' }[s] || 'other';
+  const cls = { Confirmed: 'confirmed', Possible: 'possible' }[s] || 'other';
   return `<span class="chip chip-${cls}">${s}</span>`;
 }
 
-function roleChip(r) {
-  const cls = { RSA: 'rsa', RSE: 'rse' }[r] || 'other';
-  return `<span class="chip chip-${cls}">${r}</span>`;
-}
-
-function heatColour(val, max, mode) {
-  if (!val || val === 0) return '';
-  if (mode === 'count') {
-    const intensity = Math.min(val / Math.max(max, 1), 1);
-    const r = Math.round(255 - intensity * 80);
-    const g = Math.round(255 - intensity * 130);
-    const b = Math.round(255 - intensity * 160);
-    return `background:rgb(${r},${g},${b})`;
-  } else {
-    const intensity = Math.min(val / Math.max(max, 1), 1);
-    const r = Math.round(255 - intensity * 80);
-    const g = Math.round(255 - intensity * 130);
-    const b = Math.round(255 - intensity * 160);
-    return `background:rgb(${r},${g},${b})`;
-  }
+function heatColour(pct) {
+  if (!pct || pct <= 0) return '';
+  const intensity = Math.min(pct / 100, 1);
+  const r = Math.round(255 - intensity * 80);
+  const g = Math.round(255 - intensity * 130);
+  const b = Math.round(255 - intensity * 160);
+  return `background:rgb(${r},${g},${b})`;
 }
 
 function monthRange(startYM, count) {
@@ -94,16 +78,12 @@ function activateTab(name) {
 function renderActiveTab() {
   const t = state.activeTab;
   if (t === 'timeline') renderTimeline();
-  if (t === 'monthly-load') renderMonthlyLoad();
   if (t === 'capacity') renderCapacity();
 }
 
 // ── Load data ──────────────────────────────────────────────────────────────
 async function loadAll() {
-  [state.assignments, state.capacityRows] = await Promise.all([
-    api.get('/api/assignments'),
-    api.get('/api/capacity'),
-  ]);
+  state.assignments = await api.get('/api/assignments');
   renderActiveTab();
 }
 
@@ -117,13 +97,11 @@ function openModal(id, prefill = null) {
   el('f-person').value  = a.person     || '';
   el('f-account').value = a.account    || '';
   el('f-product').value = a.product    || '';
-  el('f-sku').value     = a.sku        || '';
-  el('f-status').value  = a.status     || 'Definite';
+  el('f-status').value  = a.status     || 'Confirmed';
   el('f-start').value   = a.start_date || '';
   el('f-end').value     = a.end_date   || '';
   el('f-effort').value  = a.effort != null ? Math.round(a.effort * 100) : 50;
   el('f-notes').value   = a.notes      || '';
-  el('f-sfdc').value    = a.sfdc_link  || '';
   el('modal-delete').classList.toggle('hidden', !id);
   el('modal-dup').classList.toggle('hidden', !id);
   el('modal-error').classList.add('hidden');
@@ -141,14 +119,12 @@ async function saveModal() {
   const body = {
     person:     el('f-person').value.trim(),
     account:    el('f-account').value.trim(),
-    product:    el('f-product').value.trim() || null,
-    sku:        el('f-sku').value.trim(),
+    product:    el('f-product').value.trim(),
     status:     el('f-status').value,
     start_date: el('f-start').value || null,
     end_date:   el('f-end').value   || null,
     effort:     isNaN(pct) ? 0.5 : Math.round(pct) / 100,
     notes:      el('f-notes').value.trim() || null,
-    sfdc_link:  el('f-sfdc').value.trim()  || null,
   };
   try {
     if (_modalId) {
@@ -175,14 +151,12 @@ function duplicateModal() {
   const prefill = {
     person:     el('f-person').value.trim(),
     account:    el('f-account').value.trim(),
-    product:    el('f-product').value.trim() || null,
-    sku:        el('f-sku').value.trim(),
+    product:    el('f-product').value.trim(),
     status:     el('f-status').value,
     start_date: el('f-start').value || null,
     end_date:   el('f-end').value   || null,
     effort:     (parseFloat(el('f-effort').value) || 50) / 100,
     notes:      el('f-notes').value.trim() || null,
-    sfdc_link:  el('f-sfdc').value.trim()  || null,
   };
   closeModal();
   openModal(null, prefill);
@@ -294,7 +268,7 @@ async function renderTimeline() {
       const barW  = Math.max(right - left - 2, WEEK_W / 2);
 
       const pct = Math.round((a.effort ?? 0.5) * 100);
-      const productLabel = a.product || a.role;
+      const productLabel = a.product;
       const assignLabel = `${a.account} · ${productLabel} · ${pct}%`;
       const safeTitle = `${a.person}\n${a.account} · ${productLabel}\n${a.status} · ${pct}%\n${fmtDate(a.start_date)} – ${fmtDate(a.end_date)}${a.notes ? '\n' + a.notes : ''}`;
 
@@ -378,20 +352,18 @@ async function renderTimeline() {
 }
 
 // ══════════════════════════════════════════════════════════════════════════
-// MONTHLY LOAD TAB
+// CAPACITY TAB — per-resource utilisation % by month
 // ══════════════════════════════════════════════════════════════════════════
-async function renderMonthlyLoad() {
-  const panel = el('tab-monthly-load');
-  const { start, months, mode } = state.monthlyLoad;
+async function renderCapacity() {
+  const panel = el('tab-capacity');
+  const { start, months } = state.capacity;
 
-  panel.innerHTML = buildLoadControls(start, months, mode) +
+  panel.innerHTML = buildCapControls(start, months) +
     '<div class="heatmap-wrap"><div class="empty-state">Loading…</div></div>';
 
-  bindLoadControls();
+  bindCapControls();
 
-  const data = await api.get(`/api/views/monthly-load?start=${start}&months=${months}&mode=${mode}`);
-
-  const maxVal = Math.max(...data.totals, ...data.people.flatMap(p => data.matrix[p]));
+  const data = await api.get(`/api/views/capacity?start=${start}&months=${months}`);
 
   const headerCols = ['<th class="person-col">Person</th>',
     ...data.months.map(m => `<th>${fmtMonth(m)}</th>`)].join('');
@@ -399,245 +371,37 @@ async function renderMonthlyLoad() {
   const peopleRows = data.people.map(person => {
     const vals = data.matrix[person];
     const cells = vals.map((v, i) => {
-      const style = heatColour(v, maxVal, mode);
-      const display = mode === 'fte' ? v.toFixed(1) : (v || '');
-      return `<td style="${style}" data-person="${encodeURIComponent(person)}" data-month="${data.months[i]}">${display}</td>`;
+      const style = heatColour(v);
+      const ovl = v > 100 ? ' overload' : '';
+      const display = v ? `${v}%` : '';
+      return `<td class="${ovl}" style="${style}" data-person="${encodeURIComponent(person)}" data-month="${data.months[i]}">${display}</td>`;
     }).join('');
     return `<tr><td class="person-col"><span class="chip chip-person">${person}</span></td>${cells}</tr>`;
-  }).join('');
-
-  const totalCells = data.totals.map((v, i) => {
-    const style = heatColour(v, maxVal, mode);
-    const display = mode === 'fte' ? v.toFixed(1) : (v || '');
-    return `<td style="${style}" data-person="__total__" data-month="${data.months[i]}">${display}</td>`;
   }).join('');
 
   panel.querySelector('.heatmap-wrap').innerHTML = `
     <table class="heatmap-table">
       <thead><tr>${headerCols}</tr></thead>
-      <tbody>
-        ${peopleRows}
-        <tr class="total-row"><td class="person-col">Total team</td>${totalCells}</tr>
-      </tbody>
+      <tbody>${peopleRows}</tbody>
     </table>`;
 
   // Click to drill down
   panel.querySelectorAll('.heatmap-table td[data-month]').forEach(td => {
     td.addEventListener('click', () => showCellDetail(
-      decodeURIComponent(td.dataset.person), td.dataset.month, mode
+      decodeURIComponent(td.dataset.person), td.dataset.month
     ));
   });
 }
 
-function buildLoadControls(start, months, mode) {
+function buildCapControls(start, months) {
   return `<div class="heatmap-controls">
-    <div class="control-group">
-      <span class="control-label">From</span>
-      <input type="month" id="ml-start" value="${start}">
-    </div>
-    <div class="control-group">
-      <span class="control-label">Months</span>
-      <input type="number" id="ml-months" value="${months}" min="1" max="36">
-    </div>
-    <div class="toggle-group">
-      <button class="toggle-btn${mode==='count'?' active':''}" id="ml-count">Count</button>
-      <button class="toggle-btn${mode==='fte'?' active':''}" id="ml-fte">FTE</button>
-    </div>
-  </div>`;
-}
-
-function bindLoadControls() {
-  el('ml-start').addEventListener('change', e => { state.monthlyLoad.start = e.target.value; renderMonthlyLoad(); });
-  el('ml-months').addEventListener('change', e => { state.monthlyLoad.months = +e.target.value; renderMonthlyLoad(); });
-  el('ml-count').addEventListener('click', () => { state.monthlyLoad.mode = 'count'; renderMonthlyLoad(); });
-  el('ml-fte').addEventListener('click', () => { state.monthlyLoad.mode = 'fte'; renderMonthlyLoad(); });
-}
-
-async function showCellDetail(person, month, mode) {
-  const data = await api.get(`/api/views/monthly-load?start=${month}&months=1&mode=${mode}`);
-  const isTotal = person === '__total__';
-  const people = isTotal ? data.people : [person];
-
-  const items = [];
-  for (const p of people) {
-    const val = data.matrix[p]?.[0];
-    if (!val) continue;
-    const monthAssignments = state.assignments.filter(a =>
-      a.person === p &&
-      a.start_date && a.end_date &&
-      a.start_date <= month.slice(0, 7) + '-31' &&
-      a.end_date   >= month
-    );
-    monthAssignments.forEach(a => items.push({ person: p, ...a }));
-  }
-
-  const title = isTotal ? `Total — ${fmtMonth(month)}` : `${person} — ${fmtMonth(month)}`;
-  el('cell-modal-title').textContent = title;
-  el('cell-modal-body').innerHTML = items.length === 0
-    ? '<p style="color:#5f6368">No assignments</p>'
-    : items.map(a => `
-        <div style="padding:6px 0;border-bottom:1px solid #e0e0e0">
-          ${isTotal ? `<strong>${a.person}</strong> · ` : ''}${a.account} · ${a.sku}
-          ${statusChip(a.status)}
-          <span style="color:#5f6368;font-size:11px">${fmtDate(a.start_date)} – ${fmtDate(a.end_date)}</span>
-        </div>`).join('');
-  el('cell-modal-overlay').classList.remove('hidden');
-}
-
-// ══════════════════════════════════════════════════════════════════════════
-// CAPACITY TAB
-// ══════════════════════════════════════════════════════════════════════════
-async function renderCapacity() {
-  const panel = el('tab-capacity');
-  const { start, months, mode } = state.capacity;
-
-  panel.innerHTML = buildCapControls(start, months, mode) +
-    '<div class="capacity-wrap"><div class="empty-state">Loading…</div></div>';
-
-  bindCapControls();
-
-  const data = await api.get(`/api/views/capacity?start=${start}&months=${months}&mode=${mode}`);
-  const monthLabels = Object.values(data)[0].map(m => fmtMonth(m.month));
-
-  const wrap = panel.querySelector('.capacity-wrap');
-  wrap.innerHTML = '<div class="capacity-blocks"></div>';
-  const blocksEl = wrap.querySelector('.capacity-blocks');
-
-  for (const r of ['RSA', 'RSE']) {
-    const rdata = data[r];
-    const blockEl = document.createElement('div');
-    blockEl.className = 'capacity-block';
-
-    // Table
-    const statuses = ['Definite', 'Probable', 'Possible', 'Delayed'];
-    const statusColours = {
-      Definite: 'rgba(0,202,142,0.7)',
-      Probable: 'rgba(96,222,169,0.7)',
-      Possible: 'rgba(241,253,205,0.9)',
-      Delayed:  'rgba(255,233,241,0.9)',
-    };
-
-    const headerCols = ['<th class="row-label"></th>',
-      ...monthLabels.map(l => `<th>${l}</th>`)].join('');
-
-    const statusRows = statuses.map(s => {
-      const cells = rdata.map(m => {
-        const v = m.counts[s];
-        return `<td>${mode === 'fte' ? v.toFixed(1) : v}</td>`;
-      }).join('');
-      return `<tr><td class="row-label">${statusChip(s)}</td>${cells}</tr>`;
-    }).join('');
-
-    const totalRow = rdata.map(m => {
-      const ovl = m.overload ? ' overload' : '';
-      const v = m.total_active;
-      return `<td class="${ovl}">${mode === 'fte' ? v.toFixed(1) : v}</td>`;
-    }).join('');
-
-    const capRow = rdata.map(m => {
-      const v = m.max_capacity != null ? m.max_capacity : '';
-      const month = m.month;
-      return `<td class="editable-cap" contenteditable="true"
-        data-role="${r}" data-month="${month}">${v}</td>`;
-    }).join('');
-
-    const util70Row = rdata.map(m => {
-      const v = m.utilisation_70;
-      return `<td>${v != null ? v.toFixed(1) : ''}</td>`;
-    }).join('');
-
-    blockEl.innerHTML = `
-      <h3>${r} Team</h3>
-      <div class="capacity-chart-wrap"><canvas id="cap-chart-${r}"></canvas></div>
-      <div style="overflow:auto">
-        <table class="capacity-table">
-          <thead><tr>${headerCols}</tr></thead>
-          <tbody>
-            ${statusRows}
-            <tr class="sep-row total-row">
-              <td class="row-label">Total active</td>${totalRow}
-            </tr>
-            <tr class="sep-row">
-              <td class="row-label">Team Max Capacity</td>${capRow}
-            </tr>
-            <tr>
-              <td class="row-label">70% Utilisation</td>${util70Row}
-            </tr>
-          </tbody>
-        </table>
-      </div>`;
-
-    blocksEl.appendChild(blockEl);
-
-    // Chart
-    if (state.charts[r]) { state.charts[r].destroy(); }
-    const ctx = blockEl.querySelector(`#cap-chart-${r}`).getContext('2d');
-    state.charts[r] = new Chart(ctx, {
-      type: 'bar',
-      data: {
-        labels: monthLabels,
-        datasets: [
-          ...statuses.map(s => ({
-            label: s,
-            data: rdata.map(m => mode === 'fte' ? m.counts[s] : m.counts[s]),
-            backgroundColor: statusColours[s],
-            stack: 'stack',
-          })),
-          {
-            label: 'Capacity',
-            data: rdata.map(m => m.max_capacity),
-            type: 'line',
-            borderColor: '#d93025',
-            backgroundColor: 'transparent',
-            borderWidth: 2,
-            pointRadius: 3,
-            tension: 0,
-            stack: undefined,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: { legend: { display: false } },
-        scales: {
-          x: { stacked: true, ticks: { font: { size: 10 } } },
-          y: { stacked: true, beginAtZero: true, ticks: { font: { size: 10 } } },
-        },
-      },
-    });
-
-    // Editable capacity cells
-    blockEl.querySelectorAll('.editable-cap').forEach(td => {
-      td.addEventListener('blur', async () => {
-        const val = parseFloat(td.textContent.trim());
-        if (isNaN(val)) return;
-        await api.put('/api/capacity', {
-          role: td.dataset.role,
-          month: td.dataset.month,
-          max_capacity: val,
-        });
-        state.capacityRows = await api.get('/api/capacity');
-        renderCapacity();
-      });
-      td.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); td.blur(); } });
-    });
-  }
-}
-
-function buildCapControls(start, months, mode) {
-  return `<div class="capacity-controls">
     <div class="control-group">
       <span class="control-label">From</span>
       <input type="month" id="cap-start" value="${start}">
     </div>
     <div class="control-group">
       <span class="control-label">Months</span>
-      <input type="number" id="cap-months" value="${months}" min="1" max="24">
-    </div>
-    <div class="toggle-group">
-      <button class="toggle-btn${mode==='count'?' active':''}" id="cap-count">Count</button>
-      <button class="toggle-btn${mode==='fte'?' active':''}" id="cap-fte">FTE</button>
+      <input type="number" id="cap-months" value="${months}" min="1" max="36">
     </div>
   </div>`;
 }
@@ -645,8 +409,26 @@ function buildCapControls(start, months, mode) {
 function bindCapControls() {
   el('cap-start').addEventListener('change', e => { state.capacity.start = e.target.value; renderCapacity(); });
   el('cap-months').addEventListener('change', e => { state.capacity.months = +e.target.value; renderCapacity(); });
-  el('cap-count').addEventListener('click', () => { state.capacity.mode = 'count'; renderCapacity(); });
-  el('cap-fte').addEventListener('click', () => { state.capacity.mode = 'fte'; renderCapacity(); });
+}
+
+async function showCellDetail(person, month) {
+  const monthAssignments = state.assignments.filter(a =>
+    a.person === person &&
+    a.start_date && a.end_date &&
+    a.start_date <= month.slice(0, 7) + '-31' &&
+    a.end_date   >= month
+  );
+
+  el('cell-modal-title').textContent = `${person} — ${fmtMonth(month)}`;
+  el('cell-modal-body').innerHTML = monthAssignments.length === 0
+    ? '<p style="color:#5f6368">No assignments</p>'
+    : monthAssignments.map(a => `
+        <div style="padding:6px 0;border-bottom:1px solid #e0e0e0">
+          ${a.account} · ${a.product} · ${Math.round((a.effort ?? 0.5) * 100)}%
+          ${statusChip(a.status)}
+          <span style="color:#5f6368;font-size:11px">${fmtDate(a.start_date)} – ${fmtDate(a.end_date)}</span>
+        </div>`).join('');
+  el('cell-modal-overlay').classList.remove('hidden');
 }
 
 // ── Init ───────────────────────────────────────────────────────────────────

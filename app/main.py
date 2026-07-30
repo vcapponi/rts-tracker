@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.db import init_db, migrate_db, seed_capacity
+from app.db import init_db, migrate_db
 from app.views import router
 
 
@@ -12,7 +12,6 @@ from app.views import router
 async def lifespan(app: FastAPI):
     init_db()
     migrate_db()
-    seed_capacity()
     yield
 
 

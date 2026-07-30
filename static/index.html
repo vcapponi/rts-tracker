@@ -5,14 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>RTS Assignment Tracker</title>
   <link rel="stylesheet" href="/static/styles.css">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 </head>
 <body>
   <header>
     <div class="header-title">RTS Assignment Tracker</div>
     <nav class="tab-nav">
       <button class="tab-btn active" data-tab="timeline">Timeline</button>
-      <button class="tab-btn" data-tab="monthly-load">Monthly Load</button>
       <button class="tab-btn" data-tab="capacity">Capacity</button>
     </nav>
     <a class="export-btn" href="/api/export.xlsx" download>⬇ Export</a>
@@ -20,7 +18,6 @@
 
   <main>
     <div id="tab-timeline" class="tab-panel active"></div>
-    <div id="tab-monthly-load" class="tab-panel"></div>
     <div id="tab-capacity" class="tab-panel"></div>
   </main>
 
@@ -38,18 +35,14 @@
           <label>Product <input id="f-product" type="text" placeholder="e.g. Vault, TFE, T&amp;M"></label>
           <label>Status
             <select id="f-status">
-              <option value="Definite">Definite</option>
-              <option value="Probable">Probable</option>
+              <option value="Confirmed">Confirmed</option>
               <option value="Possible">Possible</option>
-              <option value="Delayed">Delayed</option>
             </select>
           </label>
           <label>Start Date <input id="f-start" type="date"></label>
           <label>End Date <input id="f-end" type="date"></label>
           <label>Allocation % <input id="f-effort" type="number" min="0" max="100" step="5" placeholder="50"></label>
-          <label>SKU (raw) <input id="f-sku" type="text"></label>
           <label class="full-width">Notes <input id="f-notes" type="text"></label>
-          <label class="full-width">SFDC Link <input id="f-sfdc" type="text"></label>
         </div>
         <div id="modal-error" class="modal-error hidden"></div>
       </div>
