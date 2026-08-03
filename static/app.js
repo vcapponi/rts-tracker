@@ -276,7 +276,7 @@ async function renderTimeline() {
       const sep = pi === 0 ? ' tl-person-start' : '';
 
       rowsHTML += `
-        <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person">${person}</span><button class="tl-add-person-btn" data-person="${person}" title="Add assignment for ${person}">+</button>` : ''}</div>
+        <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person">${person}</span><button class="tl-add-person-btn" data-person="${person}" title="Add assignment for ${person}">+</button><button class="tl-remove-person-btn" data-person="${person}" title="Remove ${person} and all their assignments">&times;</button>` : ''}</div>
         <div class="tl-cell sticky tl-col-1${sep}" title="${assignLabel}">${assignLabel}</div>
         <div class="tl-cell sticky tl-col-2${sep}">${fmtDate(a.start_date)}</div>
         <div class="tl-cell sticky tl-col-3${sep}">${fmtDate(a.end_date)}</div>
@@ -328,6 +328,18 @@ async function renderTimeline() {
     btn.addEventListener('click', e => {
       e.stopPropagation();
       openModal(null, { person: btn.dataset.person });
+    });
+  });
+
+  // Per-person remove buttons
+  panel.querySelectorAll('.tl-remove-person-btn').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const person = btn.dataset.person;
+      const count = byPerson[person].length;
+      if (!confirm(`Remove ${person} and delete ${count} assignment${count === 1 ? '' : 's'}? This cannot be undone.`)) return;
+      await api.del(`/api/people/${encodeURIComponent(person)}`);
+      await loadAll();
     });
   });
 
