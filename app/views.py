@@ -99,6 +99,16 @@ def delete_assignment(id: int, session: Session = Depends(get_session)):
     session.commit()
 
 
+@router.delete("/people/{person}", status_code=204)
+def delete_person(person: str, session: Session = Depends(get_session)):
+    assignments = session.exec(select(Assignment).where(Assignment.person == person)).all()
+    if not assignments:
+        raise HTTPException(404, "Not found")
+    for a in assignments:
+        session.delete(a)
+    session.commit()
+
+
 # --- Views ---
 
 def _month_range(start: str, months: int) -> list[date]:
