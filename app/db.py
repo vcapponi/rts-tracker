@@ -23,7 +23,8 @@ def migrate_db():
             conn.commit()
             cols.append("product")
 
-        # Legacy databases still have a `sku` column — backfill product from it once.
+        # Legacy databases still have a `sku` column — backfill product from it once,
+        # then drop it (it's NOT NULL and no longer populated on insert).
         if "sku" in cols:
             from app.rules import extract_product
             rows = conn.execute(
@@ -36,6 +37,8 @@ def migrate_db():
                 )
             if rows:
                 conn.commit()
+            conn.execute(text("ALTER TABLE assignment DROP COLUMN sku"))
+            conn.commit()
 
         # Collapse the legacy 4-value status onto Confirmed/Possible.
         conn.execute(text("UPDATE assignment SET status = 'Confirmed' WHERE status = 'Definite'"))
