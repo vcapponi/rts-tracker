@@ -1,6 +1,6 @@
 # RTS Assignment Tracker
 
-A local web app that replaces the Excel workbook used to track resourcing assignments for the RTS professional-services team. All views (Tracker, Timeline, Monthly Load, Capacity) are computed live from a single SQLite database.
+A local web app that replaces the Excel workbook used to track resourcing assignments for the RTS professional-services team. All views (Timeline, Capacity) are computed live from a single SQLite database.
 
 ---
 
@@ -91,10 +91,10 @@ Open **http://localhost:8000**.
 
 | Tab | Description |
 |-----|-------------|
-| **Tracker** | Inline-editable table. Click the Product or Allocation % cell to edit in place. Use the ✏ button for full editing (all fields). Add, duplicate, or delete rows. Sort and filter by person, account, product, status, or role. |
-| **Timeline** | Gantt view — one bar per assignment, coloured by status, with allocation % shown on the bar. Hover for details, click to edit. |
-| **Monthly Load** | Heatmap of active assignments per person per month. Click any cell to see the underlying assignments. Toggle **Count ⇄ FTE** to switch between assignment count and effort-weighted FTE. |
-| **Capacity** | RSA and RSE demand vs. team capacity. Overloaded months are highlighted red. Click the **Team Max Capacity** cells to edit capacity. Toggle **Count ⇄ FTE** for FTE view. |
+| **Timeline** | Gantt view and CRUD — one bar per assignment, coloured by status, with allocation % shown on the bar. Hover for details, click to edit; use **+ Add Assignment** or a person's **+** button to create one. |
+| **Capacity** | Heatmap of per-resource utilisation. Each cell is the sum of that person's `effort` across assignments active in the month, shown as a percentage (100% = one FTE). Cells over 100% are highlighted as overloaded. Click a cell to see the underlying assignments. |
+
+Assignment status is either **Confirmed** (closed/committed work) or **Possible** (anything not yet confirmed).
 
 ---
 
