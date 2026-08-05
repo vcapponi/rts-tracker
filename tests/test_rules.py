@@ -1,20 +1,5 @@
 from datetime import date
-from app.rules import role, is_active_in_month, derive_effort
-
-
-# --- role() ---
-
-def test_role_rsa():
-    assert role("RSA 6M PT Vault") == "RSA"
-
-def test_role_rse():
-    assert role("RSE 2M PT TFE") == "RSE"
-
-def test_role_other():
-    assert role("A&A Vault") == "Other"
-
-def test_role_lowercase_input():
-    assert role("rsa 3m ft") == "RSA"
+from app.rules import is_active_in_month, derive_effort, utilisation_matrix
 
 
 # --- is_active_in_month() ---
@@ -79,3 +64,28 @@ def test_effort_hours_per_month():
 
 def test_effort_default():
     assert derive_effort("A&A Vault", "") == 0.5
+
+
+# --- utilisation_matrix() ---
+
+def test_utilisation_single_assignment():
+    assignments = [
+        {"person": "Alice", "start_date": date(2026, 6, 1), "end_date": date(2026, 6, 30), "effort": 0.5},
+    ]
+    result = utilisation_matrix(assignments, [date(2026, 6, 1)])
+    assert result["matrix"]["Alice"] == [50]
+
+def test_utilisation_stacks_multiple_assignments():
+    assignments = [
+        {"person": "Alice", "start_date": date(2026, 6, 1), "end_date": date(2026, 6, 30), "effort": 0.5},
+        {"person": "Alice", "start_date": date(2026, 6, 15), "end_date": date(2026, 7, 15), "effort": 0.7},
+    ]
+    result = utilisation_matrix(assignments, [date(2026, 6, 1)])
+    assert result["matrix"]["Alice"] == [120]
+
+def test_utilisation_excludes_inactive_month():
+    assignments = [
+        {"person": "Alice", "start_date": date(2026, 6, 1), "end_date": date(2026, 6, 30), "effort": 0.5},
+    ]
+    result = utilisation_matrix(assignments, [date(2026, 7, 1)])
+    assert result["matrix"]["Alice"] == [0]

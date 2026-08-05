@@ -5,7 +5,6 @@ from openpyxl.styles import Font
 from sqlmodel import Session, select
 
 from app.models import Assignment
-from app.rules import role
 
 
 def build_export(session: Session) -> io.BytesIO:
@@ -15,15 +14,15 @@ def build_export(session: Session) -> io.BytesIO:
     ws = wb.active
     ws.title = "Tracker"
 
-    headers = ["Person", "Account", "SKU", "Role", "Status", "Start Date", "End Date", "Notes", "SFDC Link", "Effort"]
+    headers = ["Person", "Account", "Product", "Status", "Start Date", "End Date", "Notes", "Effort"]
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True)
 
     for a in assignments:
         ws.append([
-            a.person, a.account, a.sku, role(a.sku), a.status,
-            a.start_date, a.end_date, a.notes, a.sfdc_link, a.effort,
+            a.person, a.account, a.product, a.status,
+            a.start_date, a.end_date, a.notes, a.effort,
         ])
 
     buf = io.BytesIO()

@@ -33,10 +33,11 @@ def _normalise_status(val) -> Optional[StatusEnum]:
     if val is None:
         return None
     mapping = {
-        "definite": StatusEnum.Definite,
-        "probable": StatusEnum.Probable,
+        "confirmed": StatusEnum.Confirmed,
+        "definite": StatusEnum.Confirmed,
         "possible": StatusEnum.Possible,
-        "delayed": StatusEnum.Delayed,
+        "probable": StatusEnum.Possible,
+        "delayed": StatusEnum.Possible,
     }
     return mapping.get(str(val).strip().lower())
 
@@ -78,7 +79,6 @@ def import_xlsx(path: str):
         raw_start = row[4] if len(row) > 4 else None
         raw_end = row[5] if len(row) > 5 else None
         raw_notes = row[6] if len(row) > 6 else None
-        raw_sfdc = row[7] if len(row) > 7 else None
 
         # Carry-down person
         person_str = str(raw_person).strip() if raw_person else ""
@@ -99,7 +99,6 @@ def import_xlsx(path: str):
         start_date = _parse_date(raw_start)
         end_date = _parse_date(raw_end)
         notes = str(raw_notes).strip() if raw_notes else ""
-        sfdc_link = str(raw_sfdc).strip() if raw_sfdc else ""
 
         effort = derive_effort(sku, notes)
         product = extract_product(sku)
@@ -107,14 +106,12 @@ def import_xlsx(path: str):
         assignments.append(Assignment(
             person=person,
             account=account_str,
-            sku=sku,
+            product=product,
             status=status,
             start_date=start_date,
             end_date=end_date,
             notes=notes or None,
-            sfdc_link=sfdc_link or None,
             effort=effort,
-            product=product,
         ))
 
     distinct_people = len({a.person for a in assignments})

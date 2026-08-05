@@ -44,15 +44,6 @@ def end_of_month(m: date) -> date:
     return date(m.year, m.month, last_day)
 
 
-def role(sku: str) -> str:
-    prefix = sku[:3].upper()
-    if prefix == "RSA":
-        return "RSA"
-    if prefix == "RSE":
-        return "RSE"
-    return "Other"
-
-
 def is_active_in_month(start_date: Optional[date], end_date: Optional[date], m: date) -> bool:
     if start_date is None or end_date is None:
         return False
@@ -99,82 +90,27 @@ def derive_effort(sku: str, notes: str) -> float:
     return 0.5
 
 
-def monthly_load_matrix(assignments: list, months: list[date], mode: str = "count") -> dict:
+def utilisation_matrix(assignments: list, months: list[date]) -> dict:
     """
-    Returns {people: [...], months: [...ISO strings], matrix: {person: [val, ...]},
-             totals: [val, ...]}
+    Per-resource, per-month utilisation percentage: the sum of `effort`
+    across a person's assignments active in that month, expressed as a
+    percentage (100 = one FTE). Can exceed 100 when a person is overloaded.
+
+    Returns {people: [...], months: [...ISO strings], matrix: {person: [pct, ...]}}
     """
     people = sorted({a["person"] for a in assignments})
-    totals = [0.0] * len(months)
     matrix: dict[str, list] = {p: [0.0] * len(months) for p in people}
 
     for i, m in enumerate(months):
         for a in assignments:
             if is_active_in_month(a.get("start_date"), a.get("end_date"), m):
-                val = a.get("effort", 0.5) if mode == "fte" else 1.0
-                matrix[a["person"]][i] += val
-                totals[i] += val
+                matrix[a["person"]][i] += a.get("effort", 0.5)
 
-    if mode == "count":
-        for p in people:
-            matrix[p] = [int(v) for v in matrix[p]]
-        totals = [int(v) for v in totals]
-    else:
-        for p in people:
-            matrix[p] = [round(v, 2) for v in matrix[p]]
-        totals = [round(v, 2) for v in totals]
+    for p in people:
+        matrix[p] = [round(v * 100) for v in matrix[p]]
 
     return {
         "people": people,
         "months": [m.isoformat() for m in months],
         "matrix": matrix,
-        "totals": totals,
     }
-
-
-def capacity_view_data(assignments: list, capacity_rows: list, months: list[date], mode: str = "count") -> dict:
-    """
-    Returns per-role per-month capacity breakdown.
-    """
-    cap_lookup: dict[tuple, float] = {}
-    for c in capacity_rows:
-        cap_lookup[(c["role"], c["month"])] = c["max_capacity"]
-
-    statuses = ["Definite", "Probable", "Possible", "Delayed"]
-    roles = ["RSA", "RSE"]
-    result = {}
-
-    for r in roles:
-        role_assignments = [a for a in assignments if role(a["sku"]) == r]
-        months_data = []
-        for m in months:
-            counts = {}
-            for s in statuses:
-                active = [a for a in role_assignments
-                          if a["status"] == s and is_active_in_month(a.get("start_date"), a.get("end_date"), m)]
-                if mode == "fte":
-                    counts[s] = round(sum(a.get("effort", 0.5) for a in active), 2)
-                else:
-                    counts[s] = len(active)
-
-            total_active = sum(counts.values())
-            if mode == "count":
-                total_active = int(total_active)
-            else:
-                total_active = round(total_active, 2)
-
-            max_cap = cap_lookup.get((r, m))
-            util_70 = round(max_cap * 0.7, 1) if max_cap is not None else None
-            overload = (total_active > max_cap) if max_cap is not None else False
-
-            months_data.append({
-                "month": m.isoformat(),
-                "counts": counts,
-                "total_active": total_active,
-                "max_capacity": max_cap,
-                "utilisation_70": util_70,
-                "overload": overload,
-            })
-        result[r] = months_data
-
-    return result
