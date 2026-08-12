@@ -36,11 +36,14 @@ static/
   app.js
   styles.css
 tests/
-  test_rules.py    # 22 tests covering rules.py
+  test_rules.py    # pure business-rule tests
+  test_api.py      # HTTP-layer tests (TestClient + temp SQLite DB)
 data/              # gitignored — tracker.db lives here
 requirements.txt
+requirements-test.txt
 README.md
 NEXT_STEPS.md      # prioritised backlog
+LICENSE            # MIT
 ```
 
 ## Running the app
@@ -60,8 +63,13 @@ full command reference.
 
 ```bash
 source .venv/bin/activate
+pip install -r requirements-test.txt
 pytest tests/ -v
 ```
+
+`tests/test_rules.py` covers the pure functions in `app/rules.py`. `tests/test_api.py` covers the
+HTTP layer (assignment CRUD, person delete, view endpoints, export) against a temp SQLite DB via
+FastAPI's `TestClient`, isolated from `data/tracker.db`.
 
 ## Key business rules (pure functions in `app/rules.py`)
 
