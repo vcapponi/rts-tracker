@@ -118,5 +118,10 @@ Click the **⬇ Export** button in the top-right to download the current assignm
 
 ```bash
 source .venv/bin/activate
+pip install -r requirements-test.txt
 pytest tests/ -v
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
