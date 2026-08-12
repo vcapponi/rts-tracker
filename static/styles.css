@@ -557,7 +557,7 @@ tr:hover .row-actions { opacity: 1; }
 
 .heatmap-table tr.total-row td { font-weight: 700; background: #f1f3f4 !important; }
 .heatmap-table td:hover:not(.person-col) { outline: 2px solid #1a73e8; outline-offset: -2px; }
-.heatmap-table td.overload { outline: 2px solid #d93025; outline-offset: -2px; color: #c5221f; font-weight: 700; }
+.heatmap-table td.overload { font-weight: 700; }
 
 /* ── Controls helpers ── */
 .control-label { font-size: 12px; color: #5f6368; white-space: nowrap; }
@@ -579,6 +579,28 @@ tr:hover .row-actions { opacity: 1; }
 }
 
 .control-group input[type="number"] { width: 60px; }
+
+.segmented {
+  display: flex;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.segmented button {
+  padding: 4px 10px;
+  border: none;
+  border-left: 1px solid #dadce0;
+  background: #fff;
+  font-size: 12px;
+  font-family: inherit;
+  color: #5f6368;
+  cursor: pointer;
+}
+
+.segmented button:first-child { border-left: none; }
+.segmented button:hover:not(.active) { background: #f1f3f4; }
+.segmented button.active { background: #1a73e8; color: #fff; }
 
 /* ── Misc ── */
 .hidden { display: none !important; }

@@ -2,7 +2,7 @@
 const state = {
   assignments: [],
   activeTab: 'timeline',
-  capacity: { start: '2026-02', months: 16 },
+  capacity: { start: '2026-02', months: 16, granularity: 'month' },
 };
 
 // ── API helpers ────────────────────────────────────────────────────────────
@@ -46,13 +46,22 @@ function statusChip(s) {
   return `<span class="chip chip-${cls}">${s}</span>`;
 }
 
+function lerp(a, b, t) { return Math.round(a + (b - a) * t); }
+
+// 0% → white, 100% → dark green, >100% → orange (saturating at 200%).
 function heatColour(pct) {
   if (!pct || pct <= 0) return '';
-  const intensity = Math.min(pct / 100, 1);
-  const r = Math.round(255 - intensity * 80);
-  const g = Math.round(255 - intensity * 130);
-  const b = Math.round(255 - intensity * 160);
-  return `background:rgb(${r},${g},${b})`;
+  let r, g, b;
+  if (pct <= 100) {
+    const t = pct / 100;
+    r = lerp(255, 27, t); g = lerp(255, 94, t); b = lerp(255, 32, t);
+  } else {
+    const t = Math.min((pct - 100) / 100, 1);
+    r = lerp(255, 230, t); g = lerp(224, 81, t); b = lerp(178, 0, t);
+  }
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  const textColour = luminance < 0.55 ? '#fff' : '#202124';
+  return `background:rgb(${r},${g},${b});color:${textColour}`;
 }
 
 function monthRange(startYM, count) {
@@ -366,27 +375,69 @@ async function renderTimeline() {
 // ══════════════════════════════════════════════════════════════════════════
 // CAPACITY TAB — per-resource utilisation % by month
 // ══════════════════════════════════════════════════════════════════════════
+// Groups the monthly utilisation matrix into month/quarter/year periods.
+// Quarter/year cells are the average of whichever fetched months fall in
+// that period (calendar quarters: Q1=Jan-Mar … Q4=Oct-Dec).
+function aggregatePeriods(data, granularity) {
+  if (granularity === 'month') {
+    return {
+      people: data.people,
+      periods: data.months.map(m => ({ label: fmtMonth(m), months: [m] })),
+      matrix: data.matrix,
+    };
+  }
+
+  const order = [];
+  const buckets = {}; // key -> { label, months: [] }
+  data.months.forEach(m => {
+    const [y, mo] = m.slice(0, 7).split('-').map(Number);
+    let key, label;
+    if (granularity === 'quarter') {
+      const q = Math.floor((mo - 1) / 3) + 1;
+      key = `${y}-Q${q}`;
+      label = `Q${q} ${y}`;
+    } else {
+      key = `${y}`;
+      label = `${y}`;
+    }
+    if (!buckets[key]) { buckets[key] = { label, months: [] }; order.push(key); }
+    buckets[key].months.push(m);
+  });
+
+  const periods = order.map(key => buckets[key]);
+  const matrix = {};
+  data.people.forEach(person => {
+    matrix[person] = periods.map(p => {
+      const vals = p.months.map(m => data.matrix[person][data.months.indexOf(m)]);
+      return Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+    });
+  });
+
+  return { people: data.people, periods, matrix };
+}
+
 async function renderCapacity() {
   const panel = el('tab-capacity');
-  const { start, months } = state.capacity;
+  const { start, months, granularity } = state.capacity;
 
-  panel.innerHTML = buildCapControls(start, months) +
+  panel.innerHTML = buildCapControls(start, months, granularity) +
     '<div class="heatmap-wrap"><div class="empty-state">Loading…</div></div>';
 
   bindCapControls();
 
-  const data = await api.get(`/api/views/capacity?start=${start}&months=${months}`);
+  const raw = await api.get(`/api/views/capacity?start=${start}&months=${months}`);
+  const { people, periods, matrix } = aggregatePeriods(raw, granularity);
 
   const headerCols = ['<th class="person-col">Person</th>',
-    ...data.months.map(m => `<th>${fmtMonth(m)}</th>`)].join('');
+    ...periods.map(p => `<th>${p.label}</th>`)].join('');
 
-  const peopleRows = data.people.map(person => {
-    const vals = data.matrix[person];
+  const peopleRows = people.map(person => {
+    const vals = matrix[person];
     const cells = vals.map((v, i) => {
       const style = heatColour(v);
       const ovl = v > 100 ? ' overload' : '';
       const display = v ? `${v}%` : '';
-      return `<td class="${ovl}" style="${style}" data-person="${encodeURIComponent(person)}" data-month="${data.months[i]}">${display}</td>`;
+      return `<td class="${ovl}" style="${style}" data-person="${encodeURIComponent(person)}" data-period="${i}">${display}</td>`;
     }).join('');
     return `<tr><td class="person-col"><span class="chip chip-person">${person}</span></td>${cells}</tr>`;
   }).join('');
@@ -398,14 +449,17 @@ async function renderCapacity() {
     </table>`;
 
   // Click to drill down
-  panel.querySelectorAll('.heatmap-table td[data-month]').forEach(td => {
+  panel.querySelectorAll('.heatmap-table td[data-period]').forEach(td => {
+    const period = periods[+td.dataset.period];
     td.addEventListener('click', () => showCellDetail(
-      decodeURIComponent(td.dataset.person), td.dataset.month
+      decodeURIComponent(td.dataset.person), period
     ));
   });
 }
 
-function buildCapControls(start, months) {
+function buildCapControls(start, months, granularity) {
+  const gBtn = (g, label) =>
+    `<button type="button" data-g="${g}" class="${granularity === g ? 'active' : ''}">${label}</button>`;
   return `<div class="heatmap-controls">
     <div class="control-group">
       <span class="control-label">From</span>
@@ -415,26 +469,38 @@ function buildCapControls(start, months) {
       <span class="control-label">Months</span>
       <input type="number" id="cap-months" value="${months}" min="1" max="36">
     </div>
+    <div class="control-group">
+      <span class="control-label">View</span>
+      <div class="segmented" id="cap-granularity">
+        ${gBtn('month', 'Month')}${gBtn('quarter', 'Quarter')}${gBtn('year', 'Year')}
+      </div>
+    </div>
   </div>`;
 }
 
 function bindCapControls() {
   el('cap-start').addEventListener('change', e => { state.capacity.start = e.target.value; renderCapacity(); });
   el('cap-months').addEventListener('change', e => { state.capacity.months = +e.target.value; renderCapacity(); });
+  el('cap-granularity').querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => { state.capacity.granularity = btn.dataset.g; renderCapacity(); });
+  });
 }
 
-async function showCellDetail(person, month) {
-  const monthAssignments = state.assignments.filter(a =>
+async function showCellDetail(person, period) {
+  const periodStart = period.months[0];
+  const periodEnd = period.months[period.months.length - 1].slice(0, 7) + '-31';
+
+  const periodAssignments = state.assignments.filter(a =>
     a.person === person &&
     a.start_date && a.end_date &&
-    a.start_date <= month.slice(0, 7) + '-31' &&
-    a.end_date   >= month
+    a.start_date <= periodEnd &&
+    a.end_date   >= periodStart
   );
 
-  el('cell-modal-title').textContent = `${person} — ${fmtMonth(month)}`;
-  el('cell-modal-body').innerHTML = monthAssignments.length === 0
+  el('cell-modal-title').textContent = `${person} — ${period.label}`;
+  el('cell-modal-body').innerHTML = periodAssignments.length === 0
     ? '<p style="color:#5f6368">No assignments</p>'
-    : monthAssignments.map(a => `
+    : periodAssignments.map(a => `
         <div style="padding:6px 0;border-bottom:1px solid #e0e0e0">
           ${a.account} · ${a.product} · ${Math.round((a.effort ?? 0.5) * 100)}%
           ${statusChip(a.status)}
