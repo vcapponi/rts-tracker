@@ -1,6 +1,7 @@
 """
 Usage: python -m app.import_excel <path-to-xlsx>
 """
+import shutil
 import sys
 from datetime import date, datetime
 from typing import Optional
@@ -8,7 +9,7 @@ from typing import Optional
 from openpyxl import load_workbook
 from sqlmodel import Session, delete
 
-from app.db import engine, init_db
+from app.db import DATA_DIR, engine, init_db
 from app.models import Assignment, StatusEnum
 from app.rules import derive_effort, extract_product
 
@@ -42,7 +43,19 @@ def _normalise_status(val) -> Optional[StatusEnum]:
     return mapping.get(str(val).strip().lower())
 
 
+def _backup_existing_db():
+    """Copy the current tracker.db aside before import clears it, so a bad import is recoverable."""
+    db_path = DATA_DIR / "tracker.db"
+    if not db_path.exists():
+        return
+    ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    backup_path = DATA_DIR / f"tracker.db.bak-{ts}"
+    shutil.copy2(db_path, backup_path)
+    print(f"Backed up existing database to {backup_path.name}")
+
+
 def import_xlsx(path: str):
+    _backup_existing_db()
     init_db()
     wb = load_workbook(path, data_only=True)
 
