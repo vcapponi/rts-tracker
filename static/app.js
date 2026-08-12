@@ -256,7 +256,7 @@ async function renderTimeline() {
     byPerson[a.person].push(a);
   });
 
-  const gridStyle = `display:grid;grid-template-columns:120px 180px 80px 80px 1fr`;
+  const gridStyle = `display:grid;grid-template-columns:170px 180px 80px 80px 1fr`;
 
   // Month header row (spans)
   const monthHeaderHTML = monthSpans.map(ms =>
@@ -285,7 +285,7 @@ async function renderTimeline() {
       const sep = pi === 0 ? ' tl-person-start' : '';
 
       rowsHTML += `
-        <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person">${person}</span><button class="tl-add-person-btn" data-person="${person}" title="Add assignment for ${person}">+</button><button class="tl-remove-person-btn" data-person="${person}" title="Remove ${person} and all their assignments">&times;</button>` : ''}</div>
+        <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person" title="${person}">${person}</span><button class="tl-add-person-btn" data-person="${person}" title="Add assignment for ${person}">+</button><button class="tl-remove-person-btn" data-person="${person}" title="Remove ${person} and all their assignments">&times;</button>` : ''}</div>
         <div class="tl-cell sticky tl-col-1${sep}" title="${assignLabel}">${assignLabel}</div>
         <div class="tl-cell sticky tl-col-2${sep}">${fmtDate(a.start_date)}</div>
         <div class="tl-cell sticky tl-col-3${sep}">${fmtDate(a.end_date)}</div>
@@ -365,7 +365,7 @@ async function renderTimeline() {
   function scrollToToday() {
     const scrollEl = panel.querySelector('#tl-scroll');
     if (!scrollEl) return;
-    const stickyWidth = 460; // 120+180+80+80
+    const stickyWidth = 510; // 170+180+80+80
     const visibleWidth = scrollEl.clientWidth - stickyWidth;
     scrollEl.scrollLeft = Math.max(0, todayPx - visibleWidth / 2);
   }
