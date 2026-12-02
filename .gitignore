@@ -6,3 +6,10 @@ __pycache__/
 .DS_Store
 *.xlsx
 *.xls
+# Never commit people data: spreadsheets, databases or backups
+*.xls*
+*.ods
+*.csv
+*.tsv
+*.db
+*.db.*

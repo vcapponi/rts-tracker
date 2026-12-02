@@ -14,7 +14,7 @@ start: build
 	@mkdir -p $(DATA_DIR)
 	podman run -d \
 	  --name $(CONTAINER) \
-	  -p $(PORT):8000 \
+	  -p 127.0.0.1:$(PORT):8000 \
 	  -v $(DATA_DIR):/app/data:Z \
 	  --replace \
 	  $(IMAGE)

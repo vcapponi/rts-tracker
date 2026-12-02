@@ -1,17 +1,20 @@
 """
 Usage: python -m app.import_excel <path-to-xlsx>
 """
+import hashlib
+import json
 import re
-import shutil
 import sys
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Optional
 
 from openpyxl import load_workbook
 from sqlmodel import Session, select
 
-from app.db import DATA_DIR, engine, init_db
-from app.models import Assignment, StatusEnum
+from app import db
+from app.history import ChangeSet
+from app.models import Assignment, Person, StatusEnum
 from app.rules import derive_effort, extract_product
 
 
@@ -69,41 +72,26 @@ def _normalise_status(val) -> StatusEnum:
     return StatusEnum.Possible
 
 
+MAX_EFFORT = 2.0
+
+
 def _parse_effort(val) -> Optional[float]:
-    if val is None:
+    """Read an allocation as a fraction (1.0 = 100%), or None if it makes no sense.
+
+    Plain numbers up to 2 are fractions, as in the app's own export (1.5 = 150%);
+    larger ones are percentages (50 = 50%).
+    """
+    if val is None or isinstance(val, bool):
         return None
-    if isinstance(val, (int, float)):
-        f = float(val)
-        if 1.0 < f <= 100.0:
-            return round(f / 100.0, 2)
-        return round(f, 2)
     s = str(val).strip()
-    if not s or s.lower() in ("none", "null", "n/a", "-"):
-        return None
-    if s.endswith("%"):
-        try:
-            return round(float(s[:-1].strip()) / 100.0, 2)
-        except ValueError:
-            pass
+    is_percentage = s.endswith("%")
     try:
-        f = float(s)
-        if 1.0 < f <= 100.0:
-            return round(f / 100.0, 2)
-        return round(f, 2)
+        f = float(s.rstrip("%").strip())
     except ValueError:
-        pass
-    return None
-
-
-def _backup_existing_db():
-    """Copy the current tracker.db aside before import modifies it, so import is recoverable."""
-    db_path = DATA_DIR / "tracker.db"
-    if not db_path.exists():
-        return
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    backup_path = DATA_DIR / f"tracker.db.bak-{ts}"
-    shutil.copy2(db_path, backup_path)
-    print(f"Backed up existing database to {backup_path.name}")
+        return None
+    if is_percentage or f > MAX_EFFORT:
+        f /= 100.0
+    return round(f, 2) if 0 <= f <= MAX_EFFORT else None
 
 
 def _find_header_and_col_map(rows):
@@ -263,22 +251,47 @@ def _match_existing(items: list[dict], existing: list[Assignment]) -> dict[int, 
     return matches
 
 
-def import_xlsx(path: str):
-    _backup_existing_db()
-    init_db()
-    wb = load_workbook(path, data_only=True)
-    ws = _select_sheet(wb)
+@dataclass
+class ImportPlan:
+    """What an import would do, worked out before anything is saved."""
+    added: list[dict] = field(default_factory=list)
+    updated: list[tuple[Assignment, dict]] = field(default_factory=list)
+    unchanged: int = 0
+    warnings: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict:
+        result = {
+            "added": self.added,
+            "updated": [
+                {
+                    "id": a.id, "person": a.person, "account": a.account, "product": a.product,
+                    "changes": {f: {"from": getattr(a, f), "to": v} for f, v in changes.items()},
+                }
+                for a, changes in self.updated
+            ],
+            "unchanged": self.unchanged,
+            "warnings": self.warnings,
+        }
+        # Lets the caller confirm that what gets saved is what was previewed.
+        payload = json.dumps(result, sort_keys=True, default=str)
+        return {**result, "fingerprint": hashlib.sha256(payload.encode()).hexdigest()}
+
+
+def plan_import(session: Session, source) -> ImportPlan:
+    """Read a workbook (a path or an open file) and compare it with the database."""
+    ws = _select_sheet(load_workbook(source, data_only=True))
 
     rows = list(ws.iter_rows(values_only=True))
     if not rows:
-        print("Imported 0 assignments (sheet is empty).")
-        return
+        return ImportPlan()
 
     header_row_idx, col_map = _find_header_and_col_map(rows)
     data_rows = rows[header_row_idx + 1 :]
 
     parsed_assignments = []
     provided = []  # which fields each row actually supplies
+    warnings = []
+    spellings = {p.name.casefold(): p.name for p in session.exec(select(Person)).all()}
     last_person = None
 
     for row in data_rows:
@@ -305,11 +318,13 @@ def import_xlsx(path: str):
         person_str = str(raw_person).strip() if raw_person is not None and str(raw_person).strip() != "None" else ""
         if person_str:
             last_person = person_str
-        person = last_person
+        person = " ".join(last_person.split()) if last_person else None
 
         # Skip rows where person cannot be determined
         if not person:
             continue
+        # Use one spelling per person, whatever the capitals
+        person = spellings.setdefault(person.casefold(), person)
 
         # Skip rows with blank Account
         account_str = str(raw_account).strip() if raw_account is not None and str(raw_account).strip() != "None" else ""
@@ -327,7 +342,13 @@ def import_xlsx(path: str):
         # Use explicit effort from sheet if provided, otherwise derive it from product/notes
         effort = _parse_effort(raw_effort)
         if effort is None:
-            effort = derive_effort(product_raw_str, notes)
+            effort = min(derive_effort(product_raw_str, notes), MAX_EFFORT)
+            if raw_effort is not None and str(raw_effort).strip().lower() not in ("", *_EMPTY_VALUES):
+                warnings.append(f"{person} / {account_str}: allocation '{raw_effort}' not understood, ignored")
+        for label, raw, parsed in (("start", raw_start, start_date), ("end", raw_end, end_date)):
+            text = str(raw or "").strip().lower()
+            if text and parsed is None and text not in _EMPTY_VALUES + _ONGOING_VALUES:
+                warnings.append(f"{person} / {account_str}: {label} date '{raw}' not understood, ignored")
 
         parsed_assignments.append({
             "person": person,
@@ -349,7 +370,7 @@ def import_xlsx(path: str):
             "effort": _parse_effort(raw_effort) is not None,
         })
         if start_date and end_date and end_date < start_date:
-            print(f"Warning: {person} / {account_str}: end date {end_date} is before start date {start_date}")
+            warnings.append(f"{person} / {account_str}: end date {end_date} is before start date {start_date}")
 
     # Identical rows repeated within the file count once; the last one wins.
     unique_rows = {
@@ -359,41 +380,54 @@ def import_xlsx(path: str):
     parsed_assignments = [i for i, _ in unique_rows.values()]
     provided = [p for _, p in unique_rows.values()]
 
-    added_count = 0
-    updated_count = 0
-    unchanged_count = 0
+    plan = ImportPlan(warnings=warnings)
+    matches = _match_existing(parsed_assignments, session.exec(select(Assignment)).all())
+    for n, item in enumerate(parsed_assignments):
+        existing = matches.get(n)
+        if existing is None:
+            plan.added.append(item)
+            continue
+        changes = {
+            name: item[name]
+            for name, supplied in provided[n].items()
+            if supplied and getattr(existing, name) != item[name]
+        }
+        if changes:
+            plan.updated.append((existing, changes))
+        else:
+            plan.unchanged += 1
+    return plan
 
-    with Session(engine) as session:
-        matches = _match_existing(parsed_assignments, session.exec(select(Assignment)).all())
 
-        for n, item in enumerate(parsed_assignments):
-            existing = matches.get(n)
-            if existing is None:
-                session.add(Assignment(**item))
-                added_count += 1
-                continue
+def apply_import(session: Session, plan: ImportPlan) -> Optional[int]:
+    """Save a plan as one undoable change; returns the change id."""
+    change = ChangeSet(session, f"Imported Excel: {len(plan.added)} added, {len(plan.updated)} updated")
+    for item in plan.added:
+        person = change.ensure_person(item["person"])
+        change.add(Assignment(**{**item, "person": person}))
+    for existing, changes in plan.updated:
+        change.update(existing, **changes, updated_at=datetime.now(timezone.utc))
+    return change.commit()
 
-            changes = {
-                field: item[field]
-                for field, supplied in provided[n].items()
-                if supplied and getattr(existing, field) != item[field]
-            }
-            if not changes:
-                unchanged_count += 1
-                continue
-            for field, value in changes.items():
-                setattr(existing, field, value)
-            existing.updated_at = datetime.now(timezone.utc)
-            session.add(existing)
-            updated_count += 1
 
-        session.commit()
-        total_count = len(session.exec(select(Assignment)).all())
-        all_people = len({a.person for a in session.exec(select(Assignment)).all()})
-
-    print(f"Import complete: {added_count} added, {updated_count} updated, {unchanged_count} unchanged.")
-    print(f"Total assignments in database: {total_count}")
-    print(f"Distinct people: {all_people}")
+def import_xlsx(path: str):
+    backup = db.backup_before_import()
+    if backup:
+        print(f"Backed up existing database to {backup.name}")
+    db.init_db()
+    db.migrate_db()
+    with Session(db.engine) as session:
+        plan = plan_import(session, path)
+        for warning in plan.warnings:
+            print(f"Warning: {warning}")
+        apply_import(session, plan)
+        assignments = session.exec(select(Assignment)).all()
+        print(
+            f"Import complete: {len(plan.added)} added, {len(plan.updated)} updated,"
+            f" {plan.unchanged} unchanged."
+        )
+        print(f"Total assignments in database: {len(assignments)}")
+        print(f"Distinct people: {len({a.person for a in assignments})}")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,4 @@
 from datetime import date
-from pathlib import Path
-from io import BytesIO
 import pytest
 from openpyxl import Workbook
 from sqlmodel import Session, create_engine, select
@@ -14,8 +12,6 @@ def test_import_exported_format(tmp_path, monkeypatch):
     test_db = tmp_path / "test.db"
     test_engine = create_engine(f"sqlite:///{test_db}")
     monkeypatch.setattr(db_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
 
     wb = Workbook()
     ws = wb.active
@@ -59,8 +55,6 @@ def test_import_legacy_format(tmp_path, monkeypatch):
     test_db = tmp_path / "test.db"
     test_engine = create_engine(f"sqlite:///{test_db}")
     monkeypatch.setattr(db_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
 
     wb = Workbook()
     ws = wb.active
@@ -97,8 +91,6 @@ def test_import_alternative_headers(tmp_path, monkeypatch):
     test_db = tmp_path / "test.db"
     test_engine = create_engine(f"sqlite:///{test_db}")
     monkeypatch.setattr(db_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
 
     wb = Workbook()
     ws = wb.active
@@ -124,8 +116,6 @@ def test_import_does_not_delete_existing_data(tmp_path, monkeypatch):
     test_db = tmp_path / "test.db"
     test_engine = create_engine(f"sqlite:///{test_db}")
     monkeypatch.setattr(db_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
 
     # Pre-populate database with an existing assignment
     db_module.init_db()
@@ -165,23 +155,19 @@ def test_import_rts_tracker_export_file(tmp_path, monkeypatch):
     test_db = tmp_path / "test.db"
     test_engine = create_engine(f"sqlite:///{test_db}")
     monkeypatch.setattr(db_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
 
-    target_file = Path("rts_tracker_export.xlsx")
-    if not target_file.exists():
-        wb = Workbook()
-        ws = wb.active
-        ws.append(["Person", "Account", "Product", "Status", "Start Date", "End Date", "Notes", "Effort"])
-        ws.append(["Test Person", "Example Bank", "Terraform", "In progress", "2026-03-02", "Present", "", 0.5])
-        target_file = tmp_path / "rts_tracker_export.xlsx"
-        wb.save(target_file)
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Person", "Account", "Product", "Status", "Start Date", "End Date", "Notes", "Effort"])
+    ws.append(["Test Person", "Example Bank", "Terraform", "In progress", "2026-03-02", "Present", "", 0.5])
+    target_file = tmp_path / "rts_tracker_export.xlsx"
+    wb.save(target_file)
 
     import_module.import_xlsx(str(target_file))
 
     with Session(test_engine) as session:
         assignments = session.exec(select(Assignment)).all()
-        assert len(assignments) >= 1
+        assert len(assignments) == 1
         people = {a.person for a in assignments}
         assert "Test Person" in people
 
@@ -194,8 +180,6 @@ def run_import(tmp_path, monkeypatch):
     """Import the given rows into a temporary database and return its contents."""
     test_engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}")
     monkeypatch.setattr(db_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "engine", test_engine)
-    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
 
     def _run(*rows):
         wb = Workbook()
@@ -259,3 +243,29 @@ def test_blank_cells_keep_stored_values(run_import):
 ])
 def test_status_wording(text, expected):
     assert import_module._normalise_status(text).value == expected
+
+
+@pytest.mark.parametrize("value,expected", [
+    (0.5, 0.5), (1.5, 1.5), (2, 2.0), (50, 0.5), (150, 1.5), ("150%", 1.5), ("1.5%", 0.01),
+    (-1, None), (900, None), ("lots", None), ("nan", None), (None, None), (0, 0.0),
+])
+def test_parse_effort(value, expected):
+    assert import_module._parse_effort(value) == expected
+
+
+def test_large_allocation_survives_export_and_reimport(run_import):
+    (a,) = run_import(_row("2026-01-01", "2026-03-31", effort=1.5))
+    (b,) = run_import(_row("2026-01-01", "2026-03-31", effort=a.effort))
+    assert b.effort == 1.5
+
+
+def test_person_spellings_are_merged(run_import):
+    row = _row("2026-01-01", "2026-03-31")
+    result = run_import(row, ["ann ", "Other", *row[2:]])
+    assert {a.person for a in result} == {"Ann"}
+
+
+def test_unreadable_values_are_reported(run_import, capsys):
+    run_import(_row("soon", "2026-03-31", effort="lots"))
+    out = capsys.readouterr().out
+    assert "start date 'soon'" in out and "allocation 'lots'" in out

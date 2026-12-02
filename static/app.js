@@ -1,49 +1,80 @@
+import {
+  aggregatePeriods, barEdges, daysBetween, errorMessage, esc, filterAssignments,
+  fmtDate, fmtMonth, hasInvalidEnd, isoDate,
+} from './lib.js?v=3';
+
 // ── State ──────────────────────────────────────────────────────────────────
 const state = {
   assignments: [],
+  people: [],
   activeTab: 'timeline',
-  capacity: { start: '2026-02', months: 16, granularity: 'month' },
+  timeline: { text: '', status: '', hideFinished: true },
+  capacity: { start: isoDate(new Date()).slice(0, 7), months: 12, granularity: 'month', confirmedOnly: false },
+  free: { start: isoDate(new Date()), end: isoDate(new Date(Date.now() + 28 * 86400000)), min: 20, confirmedOnly: false },
 };
 
 // ── API helpers ────────────────────────────────────────────────────────────
+async function request(path, options = {}) {
+  const r = await fetch(path, options);
+  if (!r.ok) throw new Error(errorMessage(await r.text()));
+  return r;
+}
+
+const withJson = (method, body) =>
+  ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+
 const api = {
-  async get(path) {
-    const r = await fetch(path);
-    if (!r.ok) throw new Error(await r.text());
-    return r.json();
-  },
-  async post(path, body) {
-    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error(await r.text());
-    return r.json();
-  },
-  async patch(path, body) {
-    const r = await fetch(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error(await r.text());
-    return r.json();
-  },
-  async del(path) {
-    const r = await fetch(path, { method: 'DELETE' });
-    if (!r.ok) throw new Error(await r.text());
-  },
-  async put(path, body) {
-    const r = await fetch(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (!r.ok) throw new Error(await r.text());
-    return r.json();
+  get: async path => (await request(path)).json(),
+  post: (path, body) => request(path, withJson('POST', body)),
+  patch: (path, body) => request(path, withJson('PATCH', body)),
+  // Returns the id of the change, for undoing it.
+  del: async path => (await request(path, { method: 'DELETE' })).headers.get('X-Change-Id'),
+  upload: async (path, fields) => {
+    const body = new FormData();
+    Object.entries(fields).forEach(([k, v]) => body.append(k, v));
+    return (await request(path, { method: 'POST', body })).json();
   },
 };
 
-// ── Utilities ──────────────────────────────────────────────────────────────
-function el(id) { return document.getElementById(id); }
-function fmtDate(d) { return d ? new Date(d + 'T00:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }) : ''; }
-function fmtMonth(iso) {
-  const [y, m] = iso.split('-');
-  return new Date(+y, +m - 1, 1).toLocaleDateString('en-GB', { month: 'short', year: '2-digit' });
+// ── Messages ───────────────────────────────────────────────────────────────
+let _toastTimer = null;
+
+function toast(message, undoId = null) {
+  const box = el('toast');
+  box.textContent = message;
+  if (undoId) {
+    const btn = document.createElement('button');
+    btn.textContent = 'Undo';
+    btn.addEventListener('click', () => undoChange(undoId));
+    box.append(btn);
+  }
+  box.classList.remove('hidden');
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => box.classList.add('hidden'), undoId ? 10000 : 5000);
 }
 
+// Runs an action and shows any failure instead of losing it.
+async function attempt(action) {
+  try {
+    await action();
+  } catch (e) {
+    console.error(e);
+    toast(e.message);
+  }
+}
+
+const undoChange = id => attempt(async () => {
+  await api.post(`/api/history/${id}/undo`, {});
+  el('cell-modal-overlay').classList.add('hidden');
+  await loadAll();
+  toast('Undone');
+});
+
+// ── Utilities ──────────────────────────────────────────────────────────────
+function el(id) { return document.getElementById(id); }
 function statusChip(s) {
   const cls = { Confirmed: 'confirmed', Possible: 'possible' }[s] || 'other';
-  return `<span class="chip chip-${cls}">${s}</span>`;
+  return `<span class="chip chip-${cls}">${esc(s)}</span>`;
 }
 
 function lerp(a, b, t) { return Math.round(a + (b - a) * t); }
@@ -64,24 +95,12 @@ function heatColour(pct) {
   return `background:rgb(${r},${g},${b});color:${textColour}`;
 }
 
-function monthRange(startYM, count) {
-  const [y0, m0] = startYM.split('-').map(Number);
-  const months = [];
-  let y = y0, m = m0;
-  for (let i = 0; i < count; i++) {
-    months.push(`${y}-${String(m).padStart(2, '0')}`);
-    m++;
-    if (m > 12) { m = 1; y++; }
-  }
-  return months;
-}
-
 // ── Tab routing ────────────────────────────────────────────────────────────
 function activateTab(name) {
   state.activeTab = name;
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${name}`));
-  renderActiveTab();
+  return renderActiveTab();
 }
 
 async function renderActiveTab() {
@@ -89,6 +108,8 @@ async function renderActiveTab() {
   try {
     if (t === 'timeline') await renderTimeline();
     if (t === 'capacity') await renderCapacity();
+    if (t === 'free') await renderFree();
+    if (t === 'people') renderPeople();
   } catch (e) {
     showLoadError(e);
   }
@@ -106,7 +127,9 @@ function showLoadError(e) {
 // ── Load data ──────────────────────────────────────────────────────────────
 async function loadAll() {
   try {
-    state.assignments = await api.get('/api/assignments');
+    [state.assignments, state.people] = await Promise.all([
+      api.get('/api/assignments'), api.get('/api/people'),
+    ]);
   } catch (e) {
     showLoadError(e);
     return;
@@ -132,9 +155,7 @@ function openModal(id, prefill = null) {
   el('modal-delete').classList.toggle('hidden', !id);
   el('modal-dup').classList.toggle('hidden', !id);
   el('modal-error').classList.add('hidden');
-  // Populate person autocomplete
-  const people = [...new Set(state.assignments.map(x => x.person))].sort();
-  el('person-list').innerHTML = people.map(p => `<option value="${p}">`).join('');
+  el('person-list').innerHTML = state.people.map(p => `<option value="${esc(p.name)}">`).join('');
   el('modal-overlay').classList.remove('hidden');
   el('f-person').focus();
 }
@@ -169,9 +190,12 @@ async function saveModal() {
 
 async function deleteModal() {
   if (!_modalId || !confirm('Delete this assignment?')) return;
-  await api.del(`/api/assignments/${_modalId}`);
-  closeModal();
-  await loadAll();
+  await attempt(async () => {
+    const undoId = await api.del(`/api/assignments/${_modalId}`);
+    closeModal();
+    await loadAll();
+    toast('Assignment deleted', undoId);
+  });
 }
 
 function duplicateModal() {
@@ -182,7 +206,7 @@ function duplicateModal() {
     status:     el('f-status').value,
     start_date: el('f-start').value || null,
     end_date:   el('f-end').value   || null,
-    effort:     (parseFloat(el('f-effort').value) || 50) / 100,
+    effort:     (Number.isNaN(parseFloat(el('f-effort').value)) ? 50 : parseFloat(el('f-effort').value)) / 100,
     notes:      el('f-notes').value.trim() || null,
   };
   closeModal();
@@ -194,28 +218,68 @@ function duplicateModal() {
 // ══════════════════════════════════════════════════════════════════════════
 async function renderTimeline() {
   const panel = el('tab-timeline');
-  panel.innerHTML = '<div class="timeline-toolbar"><div class="empty-state">Loading…</div></div>';
+  const f = state.timeline;
+  panel.innerHTML = `
+    <div class="timeline-toolbar">
+      <button class="btn btn-primary" id="tl-add">+ Add Assignment</button>
+      <button class="btn btn-secondary" id="tl-jump-today">Jump to Today</button>
+      <input type="search" id="tl-search" placeholder="Search…" aria-label="Search" value="${esc(f.text)}">
+      <select id="tl-status" aria-label="Status">
+        ${['', 'Confirmed', 'Possible'].map(v => `<option value="${v}"${v === f.status ? ' selected' : ''}>${v || 'All statuses'}</option>`).join('')}
+      </select>
+      <label class="check"><input type="checkbox" id="tl-hide"${f.hideFinished ? ' checked' : ''}> Hide finished</label>
+      <span id="tl-count"></span>
+    </div>
+    <div id="tl-issues"></div>
+    <div class="timeline-wrap" id="tl-body"><div class="empty-state">Loading…</div></div>
+    <div class="tl-tooltip" id="tl-tooltip"></div>`;
 
-  const assignments = await api.get('/api/views/timeline');
+  el('tl-add').addEventListener('click', () => openModal(null));
+  renderIssues();
+
+  const all = await api.get('/api/views/timeline');
+  const refresh = () => {
+    if (el('tl-body')) renderTimelineBody(filterAssignments(all, f, isoDate(new Date())), all.length);
+  };
+  el('tl-search').addEventListener('input', e => { f.text = e.target.value; refresh(); });
+  el('tl-status').addEventListener('change', e => { f.status = e.target.value; refresh(); });
+  el('tl-hide').addEventListener('change', e => { f.hideFinished = e.target.checked; refresh(); });
+  refresh();
+}
+
+// Assignments that need attention, whatever the filters say.
+function renderIssues() {
+  const list = (title, items, describe) => !items.length ? '' : `
+    <details class="issues"${title.startsWith('Needs') ? ' open' : ''}>
+      <summary>${title} (${items.length})</summary>
+      ${items.map(a => `<button class="issue" data-id="${a.id}">${esc(a.person)} · ${esc(a.account)} · ${esc(a.product)}${describe(a)}</button>`).join('')}
+    </details>`;
+  const box = el('tl-issues');
+  box.innerHTML =
+    list('Needs fixing: ends before it starts', state.assignments.filter(hasInvalidEnd),
+      a => ` (${fmtDate(a.start_date)} – ${fmtDate(a.end_date)})`) +
+    list('No dates yet', state.assignments.filter(a => !a.start_date), () => '');
+  box.querySelectorAll('.issue').forEach(btn =>
+    btn.addEventListener('click', () => openModal(+btn.dataset.id)));
+}
+
+function renderTimelineBody(assignments, totalCount) {
+  const panel = el('tl-body');
+  const tooltip = el('tl-tooltip');
+  tooltip.style.display = 'none';
+  el('tl-jump-today').onclick = null;
+  el('tl-count').textContent = `${assignments.length} of ${totalCount} assignments`;
   if (!assignments.length) {
-    panel.innerHTML = `
-      <div class="timeline-toolbar">
-        <button class="btn btn-primary" id="tl-add">+ Add Assignment</button>
-      </div>
-      <div class="empty-state">No assignments with dates to display.</div>`;
-    panel.querySelector('#tl-add').addEventListener('click', () => openModal(null));
+    panel.innerHTML = '<div class="empty-state">No assignments with dates to display.</div>';
     return;
   }
 
   const WEEK_W = 28;
-  const STICKY_COLS = 4;
 
   // Parse dates without timezone shift
   const parseDate = s => { const [y,m,d] = s.split('-'); return new Date(+y, +m-1, +d); };
 
   // Compute week range
-  // An end date before the start date is a typo: flag it and leave it out of the range.
-  const hasInvalidEnd = a => !!a.end_date && a.end_date < a.start_date;
   const allDates = assignments.flatMap(a =>
     [a.start_date, a.end_date && !hasInvalidEnd(a) ? a.end_date : a.start_date].map(parseDate));
   // Ongoing assignments (no end date) run to the edge of the chart, at least three months ahead.
@@ -243,11 +307,7 @@ async function renderTimeline() {
 
   const totalWeekW = weeks.length * WEEK_W;
 
-  // Pixel offset of a date from startMonday (day-accurate, not snapped to week)
-  const datePx = s => {
-    const d = parseDate(s);
-    return ((d - startMonday) / 86400000) / 7 * WEEK_W;
-  };
+  const dayIndex = s => daysBetween(startMonday, parseDate(s));
 
   // Today line position
   const today = new Date();
@@ -300,23 +360,25 @@ async function renderTimeline() {
   let rowsHTML = '';
   Object.entries(byPerson).forEach(([person, pasgs]) => {
     pasgs.forEach((a, pi) => {
-      const left  = datePx(a.start_date);
       const invalidEnd = hasInvalidEnd(a);
-      const right = !a.end_date ? totalWeekW
-        : datePx(invalidEnd ? a.start_date : a.end_date) + WEEK_W;
+      const startDay = dayIndex(a.start_date);
+      const endDay = !a.end_date ? weeks.length * 7 - 1
+        : dayIndex(invalidEnd ? a.start_date : a.end_date);
+      const { left, right } = barEdges(startDay, endDay, WEEK_W / 7);
       const endLabel = a.end_date ? fmtDate(a.end_date) : 'Ongoing';
-      const barW  = Math.max(right - left - 2, WEEK_W / 2);
+      const barW  = Math.max(right - left, 6);
 
       const pct = Math.round((a.effort ?? 0.5) * 100);
       const productLabel = a.product;
-      const assignLabel = `${a.account} · ${productLabel} · ${pct}%`;
-      const safeTitle = `${a.person}\n${a.account} · ${productLabel}\n${a.status} · ${pct}%\n${fmtDate(a.start_date)} – ${endLabel}${invalidEnd ? ' (check dates: ends before it starts)' : ''}${a.notes ? '\n' + a.notes : ''}`;
+      const assignLabel = esc(`${a.account} · ${productLabel} · ${pct}%`);
+      const safePerson = esc(person);
+      const safeTitle = esc(`${a.person}\n${a.account} · ${productLabel}\n${a.status} · ${pct}%\n${fmtDate(a.start_date)} – ${endLabel}${invalidEnd ? ' (check dates: ends before it starts)' : ''}${a.notes ? '\n' + a.notes : ''}`);
 
       // Mark first row of each person group for separator styling
       const sep = pi === 0 ? ' tl-person-start' : '';
 
       rowsHTML += `
-        <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person" title="${person}">${person}</span><button class="tl-add-person-btn" data-person="${person}" title="Add assignment for ${person}">+</button><button class="tl-remove-person-btn" data-person="${person}" title="Remove ${person} and all their assignments">&times;</button>` : ''}</div>
+        <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person" title="${safePerson}">${safePerson}</span><button class="tl-add-person-btn" data-person="${safePerson}" title="Add assignment for ${safePerson}">+</button><button class="tl-remove-person-btn" data-person="${safePerson}" title="Remove ${safePerson} and all their assignments">&times;</button>` : ''}</div>
         <div class="tl-cell sticky tl-col-1${sep}" title="${assignLabel}">${assignLabel}</div>
         <div class="tl-cell sticky tl-col-2${sep}">${fmtDate(a.start_date)}</div>
         <div class="tl-cell sticky tl-col-3${sep}${invalidEnd ? ' tl-invalid-date' : ''}"${invalidEnd ? ' title="Check dates: ends before it starts"' : ''}>${invalidEnd ? '⚠ ' : ''}${endLabel}</div>
@@ -324,7 +386,7 @@ async function renderTimeline() {
           ${todayLineHTML}
           <div class="tl-bar"
             style="left:${left.toFixed(1)}px;width:${barW.toFixed(1)}px;background:${a.colour?.bg||'#ccc'};color:${a.colour?.text||'#000'}"
-            data-id="${a.id}" title="${safeTitle}">
+            data-id="${a.id}" data-tip="${safeTitle}">
             <span class="tl-bar-label">${pct}%</span>
           </div>
         </div>`;
@@ -332,12 +394,6 @@ async function renderTimeline() {
   });
 
   panel.innerHTML = `
-    <div class="timeline-toolbar">
-      <button class="btn btn-primary" id="tl-add">+ Add Assignment</button>
-      ${showToday ? `<button class="btn btn-secondary" id="tl-jump-today">Jump to Today</button>` : ''}
-      <span style="margin-left:auto;color:#5f6368;font-size:11px">${assignments.length} assignments · ${Object.keys(byPerson).length} people</span>
-    </div>
-    <div class="timeline-wrap">
       <div class="timeline-scroll" id="tl-scroll">
         <!-- Fixed left header -->
         <div class="tl-grid" style="${gridStyle}">
@@ -353,15 +409,9 @@ async function renderTimeline() {
           <!-- Data rows -->
           ${rowsHTML}
         </div>
-      </div>
-    </div>
-    <div class="tl-tooltip" id="tl-tooltip"></div>`;
+      </div>`;
 
-  // Toolbar
-  panel.querySelector('#tl-add').addEventListener('click', () => openModal(null));
-  if (showToday) {
-    panel.querySelector('#tl-jump-today').addEventListener('click', () => scrollToToday());
-  }
+  if (showToday) el('tl-jump-today').onclick = scrollToToday;
 
   // Per-person "+" buttons
   panel.querySelectorAll('.tl-add-person-btn').forEach(btn => {
@@ -373,20 +423,15 @@ async function renderTimeline() {
 
   // Per-person remove buttons
   panel.querySelectorAll('.tl-remove-person-btn').forEach(btn => {
-    btn.addEventListener('click', async e => {
+    btn.addEventListener('click', e => {
       e.stopPropagation();
-      const person = btn.dataset.person;
-      const count = byPerson[person].length;
-      if (!confirm(`Remove ${person} and delete ${count} assignment${count === 1 ? '' : 's'}? This cannot be undone.`)) return;
-      await api.del(`/api/people/${encodeURIComponent(person)}`);
-      await loadAll();
+      removePerson(btn.dataset.person);
     });
   });
 
   // Tooltip
-  const tooltip = el('tl-tooltip');
   panel.querySelectorAll('.tl-bar').forEach(bar => {
-    bar.addEventListener('mouseenter', () => { tooltip.textContent = bar.title; tooltip.style.display = 'block'; });
+    bar.addEventListener('mouseenter', () => { tooltip.textContent = bar.dataset.tip; tooltip.style.display = 'block'; });
     bar.addEventListener('mousemove', e => { tooltip.style.left = (e.clientX+12)+'px'; tooltip.style.top = (e.clientY+12)+'px'; });
     bar.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
     bar.addEventListener('click', () => openModal(+bar.dataset.id));
@@ -406,57 +451,21 @@ async function renderTimeline() {
 // ══════════════════════════════════════════════════════════════════════════
 // CAPACITY TAB — per-resource utilisation % by month
 // ══════════════════════════════════════════════════════════════════════════
-// Groups the monthly utilisation matrix into month/quarter/year periods.
-// Quarter/year cells are the average of whichever fetched months fall in
-// that period (calendar quarters: Q1=Jan-Mar … Q4=Oct-Dec).
-function aggregatePeriods(data, granularity) {
-  if (granularity === 'month') {
-    return {
-      people: data.people,
-      periods: data.months.map(m => ({ label: fmtMonth(m), months: [m] })),
-      matrix: data.matrix,
-    };
-  }
-
-  const order = [];
-  const buckets = {}; // key -> { label, months: [] }
-  data.months.forEach(m => {
-    const [y, mo] = m.slice(0, 7).split('-').map(Number);
-    let key, label;
-    if (granularity === 'quarter') {
-      const q = Math.floor((mo - 1) / 3) + 1;
-      key = `${y}-Q${q}`;
-      label = `Q${q} ${y}`;
-    } else {
-      key = `${y}`;
-      label = `${y}`;
-    }
-    if (!buckets[key]) { buckets[key] = { label, months: [] }; order.push(key); }
-    buckets[key].months.push(m);
-  });
-
-  const periods = order.map(key => buckets[key]);
-  const matrix = {};
-  data.people.forEach(person => {
-    matrix[person] = periods.map(p => {
-      const vals = p.months.map(m => data.matrix[person][data.months.indexOf(m)]);
-      return Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
-    });
-  });
-
-  return { people: data.people, periods, matrix };
-}
+let _capacityRender = 0;
 
 async function renderCapacity() {
+  const renderId = ++_capacityRender;
   const panel = el('tab-capacity');
-  const { start, months, granularity } = state.capacity;
+  const { start, months, granularity, confirmedOnly } = state.capacity;
 
-  panel.innerHTML = buildCapControls(start, months, granularity) +
+  panel.innerHTML = buildCapControls(state.capacity) +
     '<div class="heatmap-wrap"><div class="empty-state">Loading…</div></div>';
 
   bindCapControls();
 
-  const raw = await api.get(`/api/views/capacity?start=${start}&months=${months}`);
+  const raw = await api.get(`/api/views/capacity?start=${start}&months=${months}&confirmed_only=${confirmedOnly}`);
+  // A newer change of controls has replaced this view while it was loading.
+  if (renderId !== _capacityRender) return;
   const { people, periods, matrix } = aggregatePeriods(raw, granularity);
 
   const headerCols = ['<th class="person-col">Person</th>',
@@ -467,10 +476,10 @@ async function renderCapacity() {
     const cells = vals.map((v, i) => {
       const style = heatColour(v);
       const ovl = v > 100 ? ' overload' : '';
-      const display = v ? `${v}%` : '';
+      const display = v === null ? 'Leave' : v ? `${v}%` : '';
       return `<td class="${ovl}" style="${style}" data-person="${encodeURIComponent(person)}" data-period="${i}">${display}</td>`;
     }).join('');
-    return `<tr><td class="person-col"><span class="chip chip-person">${person}</span></td>${cells}</tr>`;
+    return `<tr><td class="person-col"><span class="chip chip-person">${esc(person)}</span></td>${cells}</tr>`;
   }).join('');
 
   panel.querySelector('.heatmap-wrap').innerHTML = `
@@ -488,7 +497,7 @@ async function renderCapacity() {
   });
 }
 
-function buildCapControls(start, months, granularity) {
+function buildCapControls({ start, months, granularity, confirmedOnly }) {
   const gBtn = (g, label) =>
     `<button type="button" data-g="${g}" class="${granularity === g ? 'active' : ''}">${label}</button>`;
   return `<div class="heatmap-controls">
@@ -506,14 +515,21 @@ function buildCapControls(start, months, granularity) {
         ${gBtn('month', 'Month')}${gBtn('quarter', 'Quarter')}${gBtn('year', 'Year')}
       </div>
     </div>
+    <label class="check"><input type="checkbox" id="cap-confirmed"${confirmedOnly ? ' checked' : ''}> Confirmed work only</label>
+    <span class="control-label">Average over working days; 100% = the person's own hours are full</span>
   </div>`;
 }
 
 function bindCapControls() {
-  el('cap-start').addEventListener('change', e => { state.capacity.start = e.target.value; renderCapacity(); });
-  el('cap-months').addEventListener('change', e => { state.capacity.months = +e.target.value; renderCapacity(); });
+  const reload = () => attempt(renderCapacity);
+  el('cap-start').addEventListener('change', e => { if (e.target.value) { state.capacity.start = e.target.value; reload(); } });
+  el('cap-months').addEventListener('change', e => {
+    state.capacity.months = Math.min(36, Math.max(1, Math.round(+e.target.value) || 12));
+    reload();
+  });
+  el('cap-confirmed').addEventListener('change', e => { state.capacity.confirmedOnly = e.target.checked; reload(); });
   el('cap-granularity').querySelectorAll('button').forEach(btn => {
-    btn.addEventListener('click', () => { state.capacity.granularity = btn.dataset.g; renderCapacity(); });
+    btn.addEventListener('click', () => { state.capacity.granularity = btn.dataset.g; reload(); });
   });
 }
 
@@ -523,6 +539,7 @@ async function showCellDetail(person, period) {
 
   const periodAssignments = state.assignments.filter(a =>
     a.person === person &&
+    (!state.capacity.confirmedOnly || a.status === 'Confirmed') &&
     a.start_date && !(a.end_date && a.end_date < a.start_date) &&
     a.start_date <= periodEnd &&
     (!a.end_date || a.end_date >= periodStart)
@@ -533,12 +550,155 @@ async function showCellDetail(person, period) {
     ? '<p style="color:#5f6368">No assignments</p>'
     : periodAssignments.map(a => `
         <div style="padding:6px 0;border-bottom:1px solid #e0e0e0">
-          ${a.account} · ${a.product} · ${Math.round((a.effort ?? 0.5) * 100)}%
+          ${esc(a.account)} · ${esc(a.product)} · ${Math.round((a.effort ?? 0.5) * 100)}%
           ${statusChip(a.status)}
           <span style="color:#5f6368;font-size:11px">${fmtDate(a.start_date)} – ${a.end_date ? fmtDate(a.end_date) : 'Ongoing'}</span>
         </div>`).join('');
   el('cell-modal-overlay').classList.remove('hidden');
 }
+
+// ══════════════════════════════════════════════════════════════════════════
+// WHO IS FREE TAB
+// ══════════════════════════════════════════════════════════════════════════
+async function renderFree() {
+  const panel = el('tab-free');
+  const f = state.free;
+  panel.innerHTML = `
+    <div class="heatmap-controls">
+      <label class="check">From <input type="date" id="free-start" value="${f.start}"></label>
+      <label class="check">To <input type="date" id="free-end" value="${f.end}"></label>
+      <label class="check">At least <input type="number" id="free-min" min="0" max="100" step="10" value="${f.min}"> % free on average</label>
+      <label class="check"><input type="checkbox" id="free-confirmed"${f.confirmedOnly ? ' checked' : ''}> Confirmed work only</label>
+      <span class="control-label">100% = a full-time week</span>
+    </div>
+    <div class="heatmap-wrap" id="free-body"><div class="empty-state">Loading…</div></div>`;
+
+  const load = () => attempt(async () => {
+    if (!f.start || !f.end) return;
+    const rows = (await api.get(`/api/views/free?start=${f.start}&end=${f.end}&confirmed_only=${f.confirmedOnly}`))
+      .filter(r => r.average_free >= f.min);
+    if (!el('free-body')) return;
+    el('free-body').innerHTML = !rows.length
+      ? '<div class="empty-state">Nobody has that much time free in this period.</div>'
+      : `<table class="plain-table">
+          <thead><tr><th>Person</th><th>Free on average</th><th>Free on busiest day</th><th>Leave days</th></tr></thead>
+          <tbody>${rows.map(r => `<tr><td>${esc(r.person)}</td><td><b>${r.average_free}%</b></td><td>${r.lowest_free}%</td><td>${r.leave_days || ''}</td></tr>`).join('')}</tbody>
+        </table>`;
+  });
+  el('free-start').addEventListener('change', e => { f.start = e.target.value; load(); });
+  el('free-end').addEventListener('change', e => { f.end = e.target.value; load(); });
+  el('free-min').addEventListener('change', e => { f.min = +e.target.value; load(); });
+  el('free-confirmed').addEventListener('change', e => { f.confirmedOnly = e.target.checked; load(); });
+  await load();
+}
+
+// ══════════════════════════════════════════════════════════════════════════
+// PEOPLE TAB — working hours and leave
+// ══════════════════════════════════════════════════════════════════════════
+function removePerson(name) {
+  // Count everything that will go, including work with no dates.
+  const count = state.assignments.filter(a => a.person === name).length;
+  if (!confirm(`Remove ${name}, their leave and ${count} assignment${count === 1 ? '' : 's'}?`)) return;
+  attempt(async () => {
+    const undoId = await api.del(`/api/people/${encodeURIComponent(name)}`);
+    await loadAll();
+    toast(`${name} removed`, undoId);
+  });
+}
+
+function renderPeople() {
+  const panel = el('tab-people');
+  const rows = state.people.map((p, i) => `
+    <tr>
+      <td>${esc(p.name)}</td>
+      <td><input type="number" class="pp-hours" data-i="${i}" min="1" max="60" step="0.5" value="${p.weekly_hours}" aria-label="Weekly hours"></td>
+      <td>${state.assignments.filter(a => a.person === p.name).length}</td>
+      <td class="pp-leave">
+        ${p.leave.map(l => `<span class="chip chip-person" title="${esc(l.notes)}">${fmtDate(l.start_date)} – ${fmtDate(l.end_date)} <button class="chip-x" data-leave="${l.id}" title="Delete leave">×</button></span>`).join(' ')}
+        <form data-i="${i}" class="pp-leave-form">
+          <input type="date" name="start" required aria-label="Leave from"><input type="date" name="end" required aria-label="Leave to">
+          <button class="btn btn-secondary btn-sm">Add leave</button>
+        </form>
+      </td>
+      <td><button class="btn btn-danger btn-sm pp-remove" data-i="${i}">Remove</button></td>
+    </tr>`).join('');
+
+  panel.innerHTML = `
+    <form class="heatmap-controls" id="pp-add">
+      <input type="text" name="name" placeholder="New person's name" required maxlength="200">
+      <label class="check">Hours per week <input type="number" name="hours" min="1" max="60" step="0.5" value="40" required></label>
+      <button class="btn btn-primary">+ Add Person</button>
+    </form>
+    <div class="heatmap-wrap"><table class="plain-table">
+      <thead><tr><th>Person</th><th>Hours per week</th><th>Assignments</th><th>Leave</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>`;
+
+  const save = action => attempt(async () => { await action(); await loadAll(); });
+  const personAt = node => state.people[+node.dataset.i].name;
+
+  el('pp-add').addEventListener('submit', e => {
+    e.preventDefault();
+    const d = new FormData(e.target);
+    save(() => api.post('/api/people', { name: d.get('name'), weekly_hours: +d.get('hours') }));
+  });
+  panel.querySelectorAll('.pp-hours').forEach(input => input.addEventListener('change', () =>
+    save(() => api.patch(`/api/people/${encodeURIComponent(personAt(input))}`, { weekly_hours: +input.value }))));
+  panel.querySelectorAll('.pp-leave-form').forEach(form => form.addEventListener('submit', e => {
+    e.preventDefault();
+    const d = new FormData(form);
+    save(() => api.post('/api/leave', { person: personAt(form), start_date: d.get('start'), end_date: d.get('end') }));
+  }));
+  panel.querySelectorAll('.chip-x').forEach(btn => btn.addEventListener('click', () => attempt(async () => {
+    const undoId = await api.del(`/api/leave/${btn.dataset.leave}`);
+    await loadAll();
+    toast('Leave deleted', undoId);
+  })));
+  panel.querySelectorAll('.pp-remove').forEach(btn =>
+    btn.addEventListener('click', () => removePerson(personAt(btn))));
+}
+
+// ── History and import ─────────────────────────────────────────────────────
+function openInfoModal(title, html) {
+  el('cell-modal-title').textContent = title;
+  el('cell-modal-body').innerHTML = html;
+  el('cell-modal-overlay').classList.remove('hidden');
+}
+
+const showHistory = () => attempt(async () => {
+  const changes = await api.get('/api/history');
+  openInfoModal('Recent changes', changes.map(c => `
+    <div class="list-row">
+      <span>${esc(c.summary)}<br><small>${new Date(c.created_at).toLocaleString('en-GB')}</small></span>
+      ${c.undone ? '<small>Undone</small>' : `<button class="btn btn-secondary btn-sm" data-undo="${c.id}">Undo</button>`}
+    </div>`).join('') || '<p>No changes yet.</p>');
+  el('cell-modal-body').querySelectorAll('[data-undo]').forEach(btn =>
+    btn.addEventListener('click', () => undoChange(btn.dataset.undo)));
+});
+
+const previewImport = file => attempt(async () => {
+  const plan = await api.upload('/api/import/preview', { file });
+  const show = v => esc(v === null ? 'none' : v);
+  const label = a => `${esc(a.person)} · ${esc(a.account)} · ${esc(a.product)}`;
+  const section = (title, rows) => !rows.length ? '' :
+    `<details${rows.length <= 10 ? ' open' : ''}><summary>${title} (${rows.length})</summary>${rows.map(r => `<div class="list-row">${r}</div>`).join('')}</details>`;
+  const nothing = !plan.added.length && !plan.updated.length;
+  openInfoModal(`Preview: ${file.name}`,
+    section('Warnings', plan.warnings.map(esc)) +
+    section('New', plan.added.map(a => `${label(a)} · ${fmtDate(a.start_date) || 'no dates'} – ${fmtDate(a.end_date) || 'Ongoing'} · ${Math.round(a.effort * 100)}%`)) +
+    section('Updated', plan.updated.map(a => `${label(a)}<br>${Object.entries(a.changes).map(([f, c]) => `${f.replace('_', ' ')}: ${show(c.from)} → ${show(c.to)}`).join('; ')}`)) +
+    `<p>${plan.unchanged} unchanged. Nothing has been saved yet.</p>
+     ${nothing ? '' : '<button class="btn btn-primary" id="import-apply">Save these changes</button>'}`);
+  el('import-apply')?.addEventListener('click', e => {
+    e.target.disabled = true;
+    attempt(async () => {
+      const result = await api.upload('/api/import/apply', { file, fingerprint: plan.fingerprint });
+      el('cell-modal-overlay').classList.add('hidden');
+      await loadAll();
+      toast(`Imported: ${result.added} added, ${result.updated} updated`, result.change_id);
+    }).finally(() => { e.target.disabled = false; });
+  });
+});
 
 // ── Init ───────────────────────────────────────────────────────────────────
 document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -554,5 +714,18 @@ el('modal-overlay').addEventListener('click', e => { if (e.target === el('modal-
 
 el('cell-modal-close').addEventListener('click', () => el('cell-modal-overlay').classList.add('hidden'));
 el('cell-modal-overlay').addEventListener('click', e => { if (e.target === el('cell-modal-overlay')) el('cell-modal-overlay').classList.add('hidden'); });
+
+el('history-btn').addEventListener('click', showHistory);
+el('import-btn').addEventListener('click', () => el('import-file').click());
+el('import-file').addEventListener('change', e => {
+  const [file] = e.target.files;
+  e.target.value = ''; // so that choosing the same file again works
+  if (file) previewImport(file);
+});
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  closeModal();
+  el('cell-modal-overlay').classList.add('hidden');
+});
 
 loadAll();

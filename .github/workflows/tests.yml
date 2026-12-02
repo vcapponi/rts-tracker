@@ -21,3 +21,10 @@ jobs:
 
       - name: Run tests
         run: pytest tests/ -v
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run browser code tests
+        run: node --test tests/js/*.mjs

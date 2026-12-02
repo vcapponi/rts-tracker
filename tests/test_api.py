@@ -177,3 +177,160 @@ def test_browser_must_check_for_newer_version(client, path):
     r = client.get(path)
     assert r.status_code == 200
     assert r.headers["cache-control"] == "no-cache"
+
+
+# --- Validation ---
+
+@pytest.mark.parametrize("bad", [
+    {"start_date": "x"}, {"effort": "abc"}, {"effort": -3}, {"effort": 9}, {"person": "  "},
+])
+def test_bad_input_rejected(client, bad):
+    assert _make(client, **bad).status_code == 422
+    id = _make(client).json()["id"]
+    assert client.patch(f"/api/assignments/{id}", json=bad).status_code == 422
+
+
+@pytest.mark.parametrize("field", ["person", "status", "effort"])
+def test_patch_rejects_null(client, field):
+    id = _make(client).json()["id"]
+    assert client.patch(f"/api/assignments/{id}", json={field: None}).status_code == 422
+
+
+@pytest.mark.parametrize("query", ["start=", "start=2026-13", "months=0", "months=9999"])
+def test_bad_capacity_query_rejected(client, query):
+    assert client.get(f"/api/views/capacity?{query}").status_code == 422
+
+
+def test_names_differing_only_in_case_or_spaces_are_one_person(client):
+    _make(client)
+    assert _make(client, person=" alice  ").json()["person"] == "Alice"
+
+
+def test_other_websites_cannot_write(client):
+    r = client.post("/api/people", json={"name": "X"}, headers={"origin": "http://evil.example"})
+    assert r.status_code == 403
+    r = client.post("/api/people", json={"name": "X"}, headers={"origin": "http://testserver"})
+    assert r.status_code == 201
+
+
+# --- Undo ---
+
+def _undo_last(client):
+    return client.post(f"/api/history/{client.get('/api/history').json()[0]['id']}/undo").status_code
+
+
+def _without_times(client):
+    return [{k: v for k, v in a.items() if not k.endswith("_at")}
+            for a in client.get("/api/assignments").json()]
+
+
+def test_undo_create_edit_and_delete(client):
+    id = _make(client).json()["id"]
+    original = _without_times(client)
+
+    client.patch(f"/api/assignments/{id}", json={"account": "New", "end_date": None})
+    assert _undo_last(client) == 204
+    assert _without_times(client) == original
+
+    r = client.delete(f"/api/assignments/{id}")
+    assert client.post(f"/api/history/{r.headers['X-Change-Id']}/undo").status_code == 204
+    assert _without_times(client) == original
+
+
+def test_undo_create_removes_assignment_and_new_person(client):
+    _make(client)
+    assert _undo_last(client) == 204
+    assert client.get("/api/assignments").json() == client.get("/api/people").json() == []
+    assert _undo_last(client) == 409  # only once
+
+
+def test_undo_person_delete_restores_everything(client):
+    _make(client, person="A/B")
+    _make(client, person="A/B", start_date=None, end_date=None)
+    client.patch("/api/people/A%2FB", json={"weekly_hours": 20})
+    client.post("/api/leave", json={"person": "A/B", "start_date": "2026-06-01", "end_date": "2026-06-02"})
+    before = _without_times(client), client.get("/api/people").json()
+    assert client.delete("/api/people/A%2FB").status_code == 204
+    assert client.get("/api/people").json() == []
+    assert _undo_last(client) == 204
+    assert (_without_times(client), client.get("/api/people").json()) == before
+
+
+def test_undo_refuses_to_overwrite_later_edit(client):
+    id = _make(client).json()["id"]
+    client.patch(f"/api/assignments/{id}", json={"account": "One"})
+    first = client.get("/api/history").json()[0]["id"]
+    client.patch(f"/api/assignments/{id}", json={"account": "Two"})
+    assert client.post(f"/api/history/{first}/undo").status_code == 409
+    assert client.get("/api/assignments").json()[0]["account"] == "Two"
+
+
+def test_undo_delete_when_id_was_reused(client):
+    id = _make(client).json()["id"]
+    r = client.delete(f"/api/assignments/{id}")
+    _make(client, account="Newer")
+    assert client.post(f"/api/history/{r.headers['X-Change-Id']}/undo").status_code == 204
+    assert {a["account"] for a in client.get("/api/assignments").json()} == {"Acme Bank", "Newer"}
+
+
+# --- People, leave and planning ---
+
+def test_duplicate_person_and_bad_hours_rejected(client):
+    assert client.post("/api/people", json={"name": "Zoe"}).status_code == 201
+    assert client.post("/api/people", json={"name": "zoe "}).status_code == 409
+    assert client.patch("/api/people/Zoe", json={"weekly_hours": 0}).status_code == 422
+
+
+def test_leave_dates_must_be_in_order(client):
+    r = client.post("/api/leave", json={"person": "Z", "start_date": "2026-06-02", "end_date": "2026-06-01"})
+    assert r.status_code == 422
+
+
+def test_confirmed_only(client):
+    _make(client, status="Possible")
+    path = "/api/views/capacity?start=2026-06&months=1"
+    assert client.get(path).json()["matrix"]["Alice"] == [50]
+    assert client.get(path + "&confirmed_only=true").json()["matrix"]["Alice"] == [0]
+
+
+def test_free_view(client):
+    _make(client)
+    (row,) = client.get("/api/views/free?start=2026-06-01&end=2026-06-30").json()
+    assert row["average_free"] == 50
+    assert client.get("/api/views/free?start=2026-06-30&end=2026-06-01").status_code == 422
+
+
+# --- Import and backups ---
+
+def test_import_preview_then_apply_then_undo(client, tmp_path):
+    _make(client)
+    content = client.get("/api/export.xlsx").content
+    client.delete("/api/people/Alice")
+    files = {"file": ("x.xlsx", content)}
+
+    preview = client.post("/api/import/preview", files=files).json()
+    assert len(preview["added"]) == 1
+    assert client.get("/api/assignments").json() == []  # nothing saved yet
+
+    data = {"fingerprint": preview["fingerprint"]}
+    assert client.post("/api/import/apply", files=files, data=data).status_code == 200
+    assert len(client.get("/api/assignments").json()) == 1
+    assert list(tmp_path.glob("tracker.db.bak-*"))
+    assert client.post("/api/import/apply", files=files, data=data).status_code == 409
+
+    assert _undo_last(client) == 204
+    assert client.get("/api/assignments").json() == []
+
+
+def test_import_preview_rejects_other_files(client):
+    assert client.post("/api/import/preview", files={"file": ("x.xlsx", b"nope")}).status_code == 422
+
+
+def test_daily_backup_is_made_once_and_pruned(client, tmp_path):
+    folder = tmp_path / "backups"
+    folder.mkdir(exist_ok=True)
+    for day in range(1, 21):
+        (folder / f"tracker-2020-01-{day:02}.db").touch()
+    assert db_module.backup_daily() is not None
+    assert db_module.backup_daily() is None
+    assert len(list(folder.glob("*.db"))) == db_module.DAILY_BACKUPS_KEPT

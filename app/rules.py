@@ -1,6 +1,6 @@
 import calendar
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 
@@ -93,27 +93,98 @@ def derive_effort(sku: str, notes: str) -> float:
     return 0.5
 
 
-def utilisation_matrix(assignments: list, months: list[date]) -> dict:
+FULL_TIME_HOURS = 40
+
+
+def working_days(start: date, end: date) -> list[date]:
+    """Monday to Friday, both ends included."""
+    days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
+    return [d for d in days if d.weekday() < 5]
+
+
+def load_on(assignments: list, day: date) -> float:
+    """Total effort on a day. Assignments with impossible dates count as nothing."""
+    return sum(
+        a.get("effort", 0.5)
+        for a in assignments
+        if a["start_date"] and a["start_date"] <= day
+        and (a["end_date"] is None or day <= a["end_date"])
+    )
+
+
+def on_leave(leave: list, day: date) -> bool:
+    return any(item["start_date"] <= day <= item["end_date"] for item in leave)
+
+
+def _by_person(rows: list) -> dict[str, list]:
+    grouped: dict[str, list] = {}
+    for row in rows:
+        grouped.setdefault(row["person"], []).append(row)
+    return grouped
+
+
+def utilisation_matrix(
+    assignments: list,
+    months: list[date],
+    people: Optional[dict[str, float]] = None,
+    leave: Optional[list] = None,
+) -> dict:
     """
-    Per-resource, per-month utilisation percentage: the sum of `effort`
-    across a person's assignments active in that month, expressed as a
-    percentage (100 = one FTE). Can exceed 100 when a person is overloaded.
+    Average utilisation per person per month, over the working days they are
+    not on leave. 100 means their own working hours are exactly filled.
+
+    `people` maps names to weekly hours (full time when not listed). A month
+    spent entirely on leave is None.
 
     Returns {people: [...], months: [...ISO strings], matrix: {person: [pct, ...]}}
     """
-    people = sorted({a["person"] for a in assignments})
-    matrix: dict[str, list] = {p: [0.0] * len(months) for p in people}
+    people = people or {}
+    work, away = _by_person(assignments), _by_person(leave or [])
+    names = sorted(set(people) | set(work))
+    matrix: dict[str, list] = {}
 
-    for i, m in enumerate(months):
-        for a in assignments:
-            if is_active_in_month(a.get("start_date"), a.get("end_date"), m):
-                matrix[a["person"]][i] += a.get("effort", 0.5)
-
-    for p in people:
-        matrix[p] = [round(v * 100) for v in matrix[p]]
+    for name in names:
+        capacity = people.get(name, FULL_TIME_HOURS) / FULL_TIME_HOURS
+        row: list[Optional[int]] = []
+        for m in months:
+            active = [a for a in work.get(name, []) if is_active_in_month(a["start_date"], a["end_date"], m)]
+            days = [d for d in working_days(m, end_of_month(m)) if not on_leave(away.get(name, []), d)]
+            if not days:
+                row.append(None)
+                continue
+            row.append(round(sum(load_on(active, d) for d in days) / len(days) / capacity * 100))
+        matrix[name] = row
 
     return {
-        "people": people,
+        "people": names,
         "months": [m.isoformat() for m in months],
         "matrix": matrix,
     }
+
+
+def availability(
+    assignments: list, people: dict[str, float], leave: list, start: date, end: date
+) -> list[dict]:
+    """
+    How free each person is between two dates, as a percentage of a full-time
+    week. Leave days count as not free. Most available people come first.
+    """
+    work, away = _by_person(assignments), _by_person(leave)
+    days = working_days(start, end)
+    result = []
+    for name in sorted(set(people) | set(work)):
+        capacity = people.get(name, FULL_TIME_HOURS) / FULL_TIME_HOURS
+        free, leave_days = [], 0
+        for day in days:
+            if on_leave(away.get(name, []), day):
+                leave_days += 1
+                free.append(0.0)
+            else:
+                free.append(max(0.0, capacity - load_on(work.get(name, []), day)))
+        result.append({
+            "person": name,
+            "average_free": round(sum(free) / len(free) * 100) if free else 0,
+            "lowest_free": round(min(free) * 100) if free else 0,
+            "leave_days": leave_days,
+        })
+    return sorted(result, key=lambda r: (-r["average_free"], r["person"]))
