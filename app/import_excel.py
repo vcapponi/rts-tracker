@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from typing import Optional
 
 from openpyxl import load_workbook
-from sqlmodel import Session, delete
+from sqlmodel import Session, select
 
 from app.db import DATA_DIR, engine, init_db
 from app.models import Assignment, StatusEnum
@@ -20,7 +20,7 @@ def _parse_date(val) -> Optional[date]:
     if isinstance(val, (date, datetime)):
         return val.date() if isinstance(val, datetime) else val
     s = str(val).strip()
-    if not s or s.lower() in ("none", "null", "n/a", "-"):
+    if not s or s.lower() in ("none", "null", "n/a", "-", "present", "ongoing", "current", "tbd", "now"):
         return None
     for fmt in (
         "%Y-%m-%d",
@@ -65,11 +65,16 @@ def _normalise_status(val) -> StatusEnum:
             "delivered",
             "signed",
             "in progress",
+            "in-progress",
+            "complete",
+            "completed",
+            "done",
+            "finished",
         )
     ):
         return StatusEnum.Confirmed
 
-    # Default to Possible for everything else (possible, probable, delayed, tentative, tbd, open, etc.)
+    # Default to Possible for everything else (possible, probable, delayed, tentative, tbd, open, on hold, etc.)
     return StatusEnum.Possible
 
 
@@ -100,7 +105,7 @@ def _parse_effort(val) -> Optional[float]:
 
 
 def _backup_existing_db():
-    """Copy the current tracker.db aside before import clears it, so a bad import is recoverable."""
+    """Copy the current tracker.db aside before import modifies it, so import is recoverable."""
     db_path = DATA_DIR / "tracker.db"
     if not db_path.exists():
         return
@@ -203,6 +208,16 @@ def _select_sheet(wb):
     return wb.active
 
 
+def _assignment_key(person: str, account: str, product: str, start_date: Optional[date], end_date: Optional[date]) -> tuple:
+    return (
+        person.strip().lower(),
+        account.strip().lower(),
+        product.strip().lower(),
+        start_date,
+        end_date,
+    )
+
+
 def import_xlsx(path: str):
     _backup_existing_db()
     init_db()
@@ -217,7 +232,7 @@ def import_xlsx(path: str):
     header_row_idx, col_map = _find_header_and_col_map(rows)
     data_rows = rows[header_row_idx + 1 :]
 
-    assignments = []
+    parsed_assignments = []
     last_person = None
 
     for row in data_rows:
@@ -268,30 +283,58 @@ def import_xlsx(path: str):
         if effort is None:
             effort = derive_effort(product_raw_str, notes)
 
-        assignments.append(
-            Assignment(
-                person=person,
-                account=account_str,
-                product=product,
-                status=status,
-                start_date=start_date,
-                end_date=end_date,
-                notes=notes or None,
-                effort=effort,
-            )
-        )
+        parsed_assignments.append({
+            "person": person,
+            "account": account_str,
+            "product": product,
+            "status": status,
+            "start_date": start_date,
+            "end_date": end_date,
+            "notes": notes or None,
+            "effort": effort,
+        })
 
-    distinct_people = len({a.person for a in assignments})
+    added_count = 0
+    updated_count = 0
 
     with Session(engine) as session:
-        session.exec(delete(Assignment))
-        session.commit()
-        for a in assignments:
-            session.add(a)
-        session.commit()
+        # Load existing assignments into memory map by unique key
+        existing_assignments = session.exec(select(Assignment)).all()
+        existing_map = {
+            _assignment_key(e.person, e.account, e.product, e.start_date, e.end_date): e
+            for e in existing_assignments
+        }
 
-    print(f"Imported {len(assignments)} assignments.")
-    print(f"Distinct people: {distinct_people}")
+        for item in parsed_assignments:
+            key = _assignment_key(
+                item["person"],
+                item["account"],
+                item["product"],
+                item["start_date"],
+                item["end_date"],
+            )
+
+            if key in existing_map:
+                existing = existing_map[key]
+                existing.status = item["status"]
+                existing.notes = item["notes"]
+                existing.effort = item["effort"]
+                existing.updated_at = datetime.now(timezone.utc)
+                session.add(existing)
+                updated_count += 1
+            else:
+                new_a = Assignment(**item)
+                session.add(new_a)
+                existing_map[key] = new_a
+                added_count += 1
+
+        session.commit()
+        total_count = len(session.exec(select(Assignment)).all())
+        all_people = len({a.person for a in session.exec(select(Assignment)).all()})
+
+    print(f"Import complete: {added_count} added, {updated_count} updated.")
+    print(f"Total assignments in database: {total_count}")
+    print(f"Distinct people: {all_people}")
 
 
 if __name__ == "__main__":

@@ -118,7 +118,7 @@ older `data/tracker.db`.
 - Skip rows where Account (B) is blank.
 - Rows with an unrecognised status are skipped.
 - Legacy 4-value statuses map onto the new 2: `Definite`→`Confirmed`; `Probable`/`Delayed`→`Possible`.
-- Import is idempotent: clears the `assignment` table and reloads.
+- Import is additive & upserting: adds new assignments and updates matching existing assignments without deleting existing records.
 
 ## API endpoints
 

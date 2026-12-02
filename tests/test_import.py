@@ -1,4 +1,5 @@
 from datetime import date
+from pathlib import Path
 from io import BytesIO
 from openpyxl import Workbook
 from sqlmodel import Session, create_engine, select
@@ -116,3 +117,69 @@ def test_import_alternative_headers(tmp_path, monkeypatch):
         assert assignments[0].product == "Turbonomic"
         assert assignments[0].status == StatusEnum.Confirmed
         assert assignments[0].effort == 1.0
+
+
+def test_import_does_not_delete_existing_data(tmp_path, monkeypatch):
+    test_db = tmp_path / "test.db"
+    test_engine = create_engine(f"sqlite:///{test_db}")
+    monkeypatch.setattr(db_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
+
+    # Pre-populate database with an existing assignment
+    db_module.init_db()
+    with Session(test_engine) as session:
+        session.add(
+            Assignment(
+                person="Existing User",
+                account="Old Corp",
+                product="Legacy App",
+                status=StatusEnum.Confirmed,
+                start_date=date(2026, 1, 1),
+                end_date=date(2026, 12, 31),
+                effort=1.0,
+            )
+        )
+        session.commit()
+
+    # Import new spreadsheet
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Person", "Account", "Product", "Status", "Start Date", "End Date", "Notes", "Effort"])
+    ws.append(["New User", "New Corp", "Vault", "Confirmed", "2026-06-01", "2026-06-30", "", 0.5])
+
+    xlsx_path = tmp_path / "new_data.xlsx"
+    wb.save(xlsx_path)
+
+    import_module.import_xlsx(str(xlsx_path))
+
+    with Session(test_engine) as session:
+        assignments = session.exec(select(Assignment).order_by(Assignment.id)).all()
+        assert len(assignments) == 2
+        people = {a.person for a in assignments}
+        assert people == {"Existing User", "New User"}
+
+
+def test_import_rts_tracker_export_file(tmp_path, monkeypatch):
+    test_db = tmp_path / "test.db"
+    test_engine = create_engine(f"sqlite:///{test_db}")
+    monkeypatch.setattr(db_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
+
+    target_file = Path("rts_tracker_export.xlsx")
+    if not target_file.exists():
+        wb = Workbook()
+        ws = wb.active
+        ws.append(["Person", "Account", "Product", "Status", "Start Date", "End Date", "Notes", "Effort"])
+        ws.append(["Test Person", "Example Bank", "Terraform", "In progress", "2026-03-02", "Present", "", 0.5])
+        target_file = tmp_path / "rts_tracker_export.xlsx"
+        wb.save(target_file)
+
+    import_module.import_xlsx(str(target_file))
+
+    with Session(test_engine) as session:
+        assignments = session.exec(select(Assignment)).all()
+        assert len(assignments) >= 1
+        people = {a.person for a in assignments}
+        assert "Test Person" in people

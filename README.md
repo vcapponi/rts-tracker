@@ -102,7 +102,7 @@ Assignment status is either **Confirmed** (closed/committed work) or **Possible*
 
 Your database lives in `./data/tracker.db`. Back it up by copying that file anywhere.
 
-Re-running the import clears and reloads all assignments (idempotent):
+Imports add new assignments and update existing ones without deleting existing data:
 
 ```bash
 make import XLSX=/path/to/file.xlsx   # container
