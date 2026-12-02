@@ -312,7 +312,10 @@ tr:hover .row-actions { opacity: 1; }
 
 .tl-grid {
   display: grid;
-  /* columns set inline: 120px 180px 80px 80px 1fr */
+  /* columns set inline: 170px 180px 80px 80px 1fr */
+  /* Span the full scrollable width: sticky columns only stick inside this box */
+  width: max-content;
+  min-width: 100%;
 }
 
 .tl-cell {
@@ -465,6 +468,9 @@ tr:hover .row-actions { opacity: 1; }
   min-width: 6px;
   overflow: hidden;
 }
+
+/* End date is before the start date */
+.tl-invalid-date { color: #d93025; font-weight: 700; }
 
 .tl-bar:hover { opacity: 1; filter: brightness(0.88); }
 

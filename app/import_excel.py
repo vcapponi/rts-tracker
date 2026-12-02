@@ -1,6 +1,7 @@
 """
 Usage: python -m app.import_excel <path-to-xlsx>
 """
+import re
 import shutil
 import sys
 from datetime import date, datetime, timezone
@@ -14,13 +15,17 @@ from app.models import Assignment, StatusEnum
 from app.rules import derive_effort, extract_product
 
 
+_EMPTY_VALUES = ("none", "null", "n/a", "-", "tbd")
+_ONGOING_VALUES = ("present", "ongoing", "current", "now")
+
+
 def _parse_date(val) -> Optional[date]:
     if val is None:
         return None
     if isinstance(val, (date, datetime)):
         return val.date() if isinstance(val, datetime) else val
     s = str(val).strip()
-    if not s or s.lower() in ("none", "null", "n/a", "-", "present", "ongoing", "current", "tbd", "now"):
+    if not s or s.lower() in _EMPTY_VALUES or s.lower() in _ONGOING_VALUES:
         return None
     for fmt in (
         "%Y-%m-%d",
@@ -45,36 +50,22 @@ def _parse_date(val) -> Optional[date]:
     return None
 
 
+# Negated or unfinished wording, checked first so that e.g. "Unconfirmed" or
+# "Inactive" isn't mistaken for "Confirmed" or "Active".
+_NOT_CONFIRMED = re.compile(
+    r"\b(?:un|in|non)[\s-]?(?:confirm|active|complete|committed|delivered|signed|finished)"
+    r"|\b(?:not|to be|pending|awaiting|lost)\b"
+)
+_CONFIRMED = re.compile(
+    r"\b(?:confirm\w*|definite(?:ly)?|closed|won|active|committed|delivered|signed"
+    r"|in[\s-]progress|completed?|done|finished)\b"
+)
+
+
 def _normalise_status(val) -> StatusEnum:
-    if val is None:
-        return StatusEnum.Possible
-    s = str(val).strip().lower()
-    if not s:
-        return StatusEnum.Possible
-
-    # Direct / prefix / synonym matches for Confirmed
-    if any(
-        k in s
-        for k in (
-            "confirm",
-            "definite",
-            "closed",
-            "won",
-            "active",
-            "committed",
-            "delivered",
-            "signed",
-            "in progress",
-            "in-progress",
-            "complete",
-            "completed",
-            "done",
-            "finished",
-        )
-    ):
+    s = str(val or "").strip().lower()
+    if _CONFIRMED.search(s) and not _NOT_CONFIRMED.search(s):
         return StatusEnum.Confirmed
-
-    # Default to Possible for everything else (possible, probable, delayed, tentative, tbd, open, on hold, etc.)
     return StatusEnum.Possible
 
 
@@ -177,7 +168,9 @@ def _find_header_and_col_map(rows):
                 "effort": 7,
             }
             for k, default_idx in defaults.items():
-                col_map.setdefault(k, default_idx)
+                # Never reuse a column already identified as a different field.
+                if k not in col_map and default_idx not in col_map.values():
+                    col_map[k] = default_idx
 
             return i, col_map
 
@@ -218,6 +211,58 @@ def _assignment_key(person: str, account: str, product: str, start_date: Optiona
     )
 
 
+def _overlaps(a: Assignment, item: dict) -> bool:
+    if not a.start_date or not item["start_date"]:
+        return False
+    return a.start_date <= (item["end_date"] or date.max) and item["start_date"] <= (a.end_date or date.max)
+
+
+def _match_existing(items: list[dict], existing: list[Assignment]) -> dict[int, Assignment]:
+    """Pair imported rows with stored assignments, returned as {item index: assignment}.
+
+    Rows only ever pair up for the same person, account and product, strictest
+    rule first: same dates, then same start date, then overlapping dates. The
+    looser rules apply only when unambiguous, so a separate engagement (such as
+    a later renewal) is added rather than overwriting an earlier one.
+    """
+    def identity(person, account, product, *_):
+        return (person.strip().lower(), account.strip().lower(), product.strip().lower())
+
+    rules = (
+        lambda a, i: (a.start_date, a.end_date) == (i["start_date"], i["end_date"]),
+        lambda a, i: a.start_date == i["start_date"],
+        _overlaps,
+    )
+    free_items = set(range(len(items)))
+    free_existing = list(existing)
+    matches: dict[int, Assignment] = {}
+
+    for level, rule in enumerate(rules):
+        candidates = {
+            n: [
+                a for a in free_existing
+                if identity(a.person, a.account, a.product)
+                == identity(items[n]["person"], items[n]["account"], items[n]["product"])
+                and rule(a, items[n])
+            ]
+            for n in free_items
+        }
+        for n in sorted(candidates):
+            found = candidates[n]
+            if level == 0:
+                # Exact duplicates are interchangeable: take the first still free.
+                found = [a for a in found if a in free_existing][:1]
+            elif len(found) != 1 or sum(
+                any(a is found[0] for a in other) for other in candidates.values()
+            ) != 1:
+                continue
+            if found:
+                matches[n] = found[0]
+                free_items.discard(n)
+                free_existing = [a for a in free_existing if a is not found[0]]
+    return matches
+
+
 def import_xlsx(path: str):
     _backup_existing_db()
     init_db()
@@ -233,6 +278,7 @@ def import_xlsx(path: str):
     data_rows = rows[header_row_idx + 1 :]
 
     parsed_assignments = []
+    provided = []  # which fields each row actually supplies
     last_person = None
 
     for row in data_rows:
@@ -293,46 +339,59 @@ def import_xlsx(path: str):
             "notes": notes or None,
             "effort": effort,
         })
+        # Blank cells never erase stored values; an explicit "Present" does clear the end date.
+        end_text = str(raw_end or "").strip().lower()
+        provided.append({
+            "status": raw_status is not None and bool(str(raw_status).strip()),
+            "start_date": start_date is not None,
+            "end_date": end_date is not None or end_text in _ONGOING_VALUES,
+            "notes": bool(notes),
+            "effort": _parse_effort(raw_effort) is not None,
+        })
+        if start_date and end_date and end_date < start_date:
+            print(f"Warning: {person} / {account_str}: end date {end_date} is before start date {start_date}")
+
+    # Identical rows repeated within the file count once; the last one wins.
+    unique_rows = {
+        _assignment_key(i["person"], i["account"], i["product"], i["start_date"], i["end_date"]): (i, p)
+        for i, p in zip(parsed_assignments, provided)
+    }
+    parsed_assignments = [i for i, _ in unique_rows.values()]
+    provided = [p for _, p in unique_rows.values()]
 
     added_count = 0
     updated_count = 0
+    unchanged_count = 0
 
     with Session(engine) as session:
-        # Load existing assignments into memory map by unique key
-        existing_assignments = session.exec(select(Assignment)).all()
-        existing_map = {
-            _assignment_key(e.person, e.account, e.product, e.start_date, e.end_date): e
-            for e in existing_assignments
-        }
+        matches = _match_existing(parsed_assignments, session.exec(select(Assignment)).all())
 
-        for item in parsed_assignments:
-            key = _assignment_key(
-                item["person"],
-                item["account"],
-                item["product"],
-                item["start_date"],
-                item["end_date"],
-            )
-
-            if key in existing_map:
-                existing = existing_map[key]
-                existing.status = item["status"]
-                existing.notes = item["notes"]
-                existing.effort = item["effort"]
-                existing.updated_at = datetime.now(timezone.utc)
-                session.add(existing)
-                updated_count += 1
-            else:
-                new_a = Assignment(**item)
-                session.add(new_a)
-                existing_map[key] = new_a
+        for n, item in enumerate(parsed_assignments):
+            existing = matches.get(n)
+            if existing is None:
+                session.add(Assignment(**item))
                 added_count += 1
+                continue
+
+            changes = {
+                field: item[field]
+                for field, supplied in provided[n].items()
+                if supplied and getattr(existing, field) != item[field]
+            }
+            if not changes:
+                unchanged_count += 1
+                continue
+            for field, value in changes.items():
+                setattr(existing, field, value)
+            existing.updated_at = datetime.now(timezone.utc)
+            session.add(existing)
+            updated_count += 1
 
         session.commit()
         total_count = len(session.exec(select(Assignment)).all())
         all_people = len({a.person for a in session.exec(select(Assignment)).all()})
 
-    print(f"Import complete: {added_count} added, {updated_count} updated.")
+    print(f"Import complete: {added_count} added, {updated_count} updated, {unchanged_count} unchanged.")
     print(f"Total assignments in database: {total_count}")
     print(f"Distinct people: {all_people}")
 

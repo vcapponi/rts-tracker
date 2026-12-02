@@ -45,9 +45,12 @@ def end_of_month(m: date) -> date:
 
 
 def is_active_in_month(start_date: Optional[date], end_date: Optional[date], m: date) -> bool:
-    if start_date is None or end_date is None:
+    """A missing end date means the assignment is ongoing."""
+    if start_date is None:
         return False
-    return start_date <= end_of_month(m) and end_date >= m
+    if end_date is not None and end_date < start_date:
+        return False
+    return start_date <= end_of_month(m) and (end_date is None or end_date >= m)
 
 
 def derive_effort(sku: str, notes: str) -> float:

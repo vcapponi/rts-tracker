@@ -147,3 +147,24 @@ def test_export_xlsx_returns_workbook(client):
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     )
     assert len(r.content) > 0
+
+
+# --- Date handling ---
+
+def test_update_rejects_end_before_start(client):
+    a = _make(client).json()
+    r = client.patch(f"/api/assignments/{a['id']}", json={"end_date": "2006-06-30"})
+    assert r.status_code == 422
+    assert client.get("/api/assignments").json()[0]["end_date"] == "2026-06-30"
+
+
+def test_update_rejects_invalid_status(client):
+    a = _make(client).json()
+    assert client.patch(f"/api/assignments/{a['id']}", json={"status": "Maybe"}).status_code == 422
+
+
+def test_ongoing_assignment_is_shown(client):
+    _make(client, end_date=None)
+    assert len(client.get("/api/views/timeline").json()) == 1
+    r = client.get("/api/views/capacity?start=2026-06&months=3").json()
+    assert r["matrix"]["Alice"] == [50, 50, 50]

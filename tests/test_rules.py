@@ -19,8 +19,10 @@ def test_not_active_in_august():
 def test_missing_start_date():
     assert is_active_in_month(None, date(2026, 7, 30), date(2026, 6, 1)) is False
 
-def test_missing_end_date():
-    assert is_active_in_month(date(2026, 6, 25), None, date(2026, 6, 1)) is False
+def test_missing_end_date_means_ongoing():
+    assert is_active_in_month(date(2026, 6, 25), None, date(2026, 6, 1)) is True
+    assert is_active_in_month(date(2026, 6, 25), None, date(2030, 1, 1)) is True
+    assert is_active_in_month(date(2026, 6, 25), None, date(2026, 5, 1)) is False
 
 def test_spans_full_month():
     assert is_active_in_month(date(2026, 5, 1), date(2026, 8, 31), date(2026, 6, 1)) is True

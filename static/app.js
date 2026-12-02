@@ -196,7 +196,17 @@ async function renderTimeline() {
   const parseDate = s => { const [y,m,d] = s.split('-'); return new Date(+y, +m-1, +d); };
 
   // Compute week range
-  const allDates = assignments.flatMap(a => [parseDate(a.start_date), parseDate(a.end_date)]);
+  // An end date before the start date is a typo: flag it and leave it out of the range.
+  const hasInvalidEnd = a => !!a.end_date && a.end_date < a.start_date;
+  const allDates = assignments.flatMap(a =>
+    [a.start_date, a.end_date && !hasInvalidEnd(a) ? a.end_date : a.start_date].map(parseDate));
+  // Ongoing assignments (no end date) run to the edge of the chart, at least three months ahead.
+  if (assignments.some(a => !a.end_date)) {
+    const ahead = new Date();
+    ahead.setHours(0, 0, 0, 0);
+    ahead.setDate(ahead.getDate() + 90);
+    allDates.push(ahead);
+  }
   const minDate = new Date(Math.min(...allDates));
   const maxDate = new Date(Math.max(...allDates));
 
@@ -273,13 +283,16 @@ async function renderTimeline() {
   Object.entries(byPerson).forEach(([person, pasgs]) => {
     pasgs.forEach((a, pi) => {
       const left  = datePx(a.start_date);
-      const right = datePx(a.end_date) + WEEK_W;
+      const invalidEnd = hasInvalidEnd(a);
+      const right = !a.end_date ? totalWeekW
+        : datePx(invalidEnd ? a.start_date : a.end_date) + WEEK_W;
+      const endLabel = a.end_date ? fmtDate(a.end_date) : 'Ongoing';
       const barW  = Math.max(right - left - 2, WEEK_W / 2);
 
       const pct = Math.round((a.effort ?? 0.5) * 100);
       const productLabel = a.product;
       const assignLabel = `${a.account} · ${productLabel} · ${pct}%`;
-      const safeTitle = `${a.person}\n${a.account} · ${productLabel}\n${a.status} · ${pct}%\n${fmtDate(a.start_date)} – ${fmtDate(a.end_date)}${a.notes ? '\n' + a.notes : ''}`;
+      const safeTitle = `${a.person}\n${a.account} · ${productLabel}\n${a.status} · ${pct}%\n${fmtDate(a.start_date)} – ${endLabel}${invalidEnd ? ' (check dates: ends before it starts)' : ''}${a.notes ? '\n' + a.notes : ''}`;
 
       // Mark first row of each person group for separator styling
       const sep = pi === 0 ? ' tl-person-start' : '';
@@ -288,7 +301,7 @@ async function renderTimeline() {
         <div class="tl-cell sticky tl-col-0${sep}">${pi === 0 ? `<span class="chip chip-person" title="${person}">${person}</span><button class="tl-add-person-btn" data-person="${person}" title="Add assignment for ${person}">+</button><button class="tl-remove-person-btn" data-person="${person}" title="Remove ${person} and all their assignments">&times;</button>` : ''}</div>
         <div class="tl-cell sticky tl-col-1${sep}" title="${assignLabel}">${assignLabel}</div>
         <div class="tl-cell sticky tl-col-2${sep}">${fmtDate(a.start_date)}</div>
-        <div class="tl-cell sticky tl-col-3${sep}">${fmtDate(a.end_date)}</div>
+        <div class="tl-cell sticky tl-col-3${sep}${invalidEnd ? ' tl-invalid-date' : ''}"${invalidEnd ? ' title="Check dates: ends before it starts"' : ''}>${invalidEnd ? '⚠ ' : ''}${endLabel}</div>
         <div class="tl-weeks-span${sep}" style="width:${totalWeekW}px">
           ${todayLineHTML}
           <div class="tl-bar"
@@ -492,9 +505,9 @@ async function showCellDetail(person, period) {
 
   const periodAssignments = state.assignments.filter(a =>
     a.person === person &&
-    a.start_date && a.end_date &&
+    a.start_date && !(a.end_date && a.end_date < a.start_date) &&
     a.start_date <= periodEnd &&
-    a.end_date   >= periodStart
+    (!a.end_date || a.end_date >= periodStart)
   );
 
   el('cell-modal-title').textContent = `${person} — ${period.label}`;
@@ -504,7 +517,7 @@ async function showCellDetail(person, period) {
         <div style="padding:6px 0;border-bottom:1px solid #e0e0e0">
           ${a.account} · ${a.product} · ${Math.round((a.effort ?? 0.5) * 100)}%
           ${statusChip(a.status)}
-          <span style="color:#5f6368;font-size:11px">${fmtDate(a.start_date)} – ${fmtDate(a.end_date)}</span>
+          <span style="color:#5f6368;font-size:11px">${fmtDate(a.start_date)} – ${a.end_date ? fmtDate(a.end_date) : 'Ongoing'}</span>
         </div>`).join('');
   el('cell-modal-overlay').classList.remove('hidden');
 }

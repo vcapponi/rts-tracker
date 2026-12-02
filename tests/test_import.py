@@ -1,6 +1,7 @@
 from datetime import date
 from pathlib import Path
 from io import BytesIO
+import pytest
 from openpyxl import Workbook
 from sqlmodel import Session, create_engine, select
 
@@ -183,3 +184,78 @@ def test_import_rts_tracker_export_file(tmp_path, monkeypatch):
         assert len(assignments) >= 1
         people = {a.person for a in assignments}
         assert "Test Person" in people
+
+
+HEADERS = ["Person", "Account", "Product", "Status", "Start Date", "End Date", "Notes", "Effort"]
+
+
+@pytest.fixture()
+def run_import(tmp_path, monkeypatch):
+    """Import the given rows into a temporary database and return its contents."""
+    test_engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}")
+    monkeypatch.setattr(db_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
+
+    def _run(*rows):
+        wb = Workbook()
+        wb.active.append(HEADERS)
+        for row in rows:
+            wb.active.append(row)
+        path = tmp_path / "in.xlsx"
+        wb.save(path)
+        import_module.import_xlsx(str(path))
+        with Session(test_engine) as session:
+            return session.exec(select(Assignment).order_by(Assignment.id)).all()
+
+    return _run
+
+
+def _row(start, end, status="Confirmed", notes="n", effort=0.5):
+    return ["Ann", "Acme", "Vault", status, start, end, notes, effort]
+
+
+def test_reimport_changes_nothing(run_import):
+    first = run_import(_row("2026-01-01", "2026-03-31"))
+    second = run_import(_row("2026-01-01", "2026-03-31"))
+    assert [a.updated_at for a in first] == [a.updated_at for a in second]
+
+
+@pytest.mark.parametrize("start,end", [
+    ("2026-01-01", "2026-06-30"),  # extended
+    ("2026-02-01", "2026-03-31"),  # moved start
+    ("2026-01-01", "Present"),     # now ongoing
+])
+def test_changed_dates_update_in_place(run_import, start, end):
+    run_import(_row("2026-01-01", "2026-03-31"))
+    result = run_import(_row(start, end))
+    assert len(result) == 1
+    assert result[0].start_date == date.fromisoformat(start)
+    assert result[0].end_date == (None if end == "Present" else date.fromisoformat(end))
+
+
+def test_later_renewal_is_added(run_import):
+    run_import(_row("2026-01-01", "2026-03-31"))
+    assert len(run_import(_row("2026-05-01", "2026-08-31"))) == 2
+
+
+def test_ambiguous_overlap_is_added_not_overwritten(run_import):
+    run_import(_row("2026-01-01", "2026-03-31"), _row("2026-02-01", "2026-04-30"))
+    assert len(run_import(_row("2026-03-01", "2026-05-31"))) == 3
+
+
+def test_blank_cells_keep_stored_values(run_import):
+    run_import(_row("2026-01-01", "2026-03-31", notes="keep", effort=0.8))
+    (a,) = run_import(_row("2026-01-01", None, status=None, notes=None, effort=None))
+    assert a.end_date == date(2026, 3, 31)
+    assert (a.status, a.notes, a.effort) == (StatusEnum.Confirmed, "keep", 0.8)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Unconfirmed", "Possible"), ("Not confirmed", "Possible"), ("Inactive", "Possible"),
+    ("Incomplete", "Possible"), ("Closed Lost", "Possible"), ("On hold", "Possible"),
+    (None, "Possible"), ("Confirmed", "Confirmed"), ("In progress", "Confirmed"),
+    ("Completed", "Confirmed"), ("Closed Won", "Confirmed"), ("Active", "Confirmed"),
+])
+def test_status_wording(text, expected):
+    assert import_module._normalise_status(text).value == expected
