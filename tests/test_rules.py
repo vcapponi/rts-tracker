@@ -1,5 +1,5 @@
 from datetime import date
-from app.rules import is_active_in_month, derive_effort, utilisation_matrix
+from app.rules import is_active_in_month, derive_effort, availability, utilisation_matrix
 
 
 # --- is_active_in_month() ---
@@ -83,7 +83,7 @@ def test_utilisation_stacks_multiple_assignments():
         {"person": "Alice", "start_date": date(2026, 6, 15), "end_date": date(2026, 7, 15), "effort": 0.7},
     ]
     result = utilisation_matrix(assignments, [date(2026, 6, 1)])
-    assert result["matrix"]["Alice"] == [120]
+    assert result["matrix"]["Alice"] == [88]  # 50 + 70 x 12/22 working days
 
 def test_utilisation_excludes_inactive_month():
     assignments = [
@@ -91,3 +91,37 @@ def test_utilisation_excludes_inactive_month():
     ]
     result = utilisation_matrix(assignments, [date(2026, 7, 1)])
     assert result["matrix"]["Alice"] == [0]
+
+
+def _a(start, end, effort=1.0, person="P"):
+    return {"person": person, "start_date": start, "end_date": end, "effort": effort}
+
+JAN = date(2026, 1, 1)
+
+def test_handover_is_not_overload():
+    work = [_a(JAN, date(2026, 1, 15)), _a(date(2026, 1, 16), date(2026, 1, 31))]
+    assert utilisation_matrix(work, [JAN])["matrix"]["P"] == [100]
+
+def test_impossible_dates_count_as_nothing():
+    work = [_a(date(2026, 1, 20), date(2026, 1, 10))]
+    assert utilisation_matrix(work, [JAN])["matrix"]["P"] == [0]
+
+def test_part_time_hours_set_capacity():
+    work = [_a(JAN, None, 0.5)]
+    assert utilisation_matrix(work, [JAN], {"P": 20})["matrix"]["P"] == [100]
+
+def test_idle_person_and_leave_month():
+    leave = [{"person": "P", "start_date": JAN, "end_date": date(2026, 1, 31)}]
+    result = utilisation_matrix([], [JAN, date(2026, 2, 1)], {"P": 40}, leave)
+    assert result["matrix"]["P"] == [None, 0]
+
+def test_part_month_leave_does_not_change_the_average():
+    leave = [{"person": "P", "start_date": JAN, "end_date": date(2026, 1, 9)}]
+    assert utilisation_matrix([_a(JAN, None)], [JAN], {"P": 40}, leave)["matrix"]["P"] == [100]
+
+def test_availability():
+    leave = [{"person": "Q", "start_date": date(2026, 1, 5), "end_date": date(2026, 1, 5)}]
+    work = [_a(JAN, date(2026, 1, 6), 1.0)]
+    q, p = availability(work, {"P": 40, "Q": 40}, leave, date(2026, 1, 5), date(2026, 1, 9))
+    assert (q["person"], q["average_free"], q["lowest_free"], q["leave_days"]) == ("Q", 80, 0, 1)
+    assert (p["person"], p["average_free"], p["lowest_free"]) == ("P", 60, 0)

@@ -1,14 +1,53 @@
+import os
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 from sqlmodel import Session, SQLModel, create_engine
 
-DATA_DIR = Path(__file__).parent.parent / "data"
-DATA_DIR.mkdir(exist_ok=True)
+DATA_DIR = Path(os.environ.get("RTS_DATA_DIR") or Path(__file__).parent.parent / "data")
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+DAILY_BACKUPS_KEPT = 14
 
 engine = create_engine(f"sqlite:///{DATA_DIR}/tracker.db")
 
 
+def _backup_to(target: Path) -> Optional[Path]:
+    """Copy the live database safely, even while it is being written to."""
+    source = Path(engine.url.database)
+    if not source.exists() or source.stat().st_size == 0:
+        return None
+    target.parent.mkdir(exist_ok=True)
+    partial = target.with_name(target.name + ".partial")
+    with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(partial)) as dst:
+        src.backup(dst)
+    partial.replace(target)
+    return target
+
+
+def backup_before_import() -> Optional[Path]:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    return _backup_to(Path(engine.url.database).with_name(f"tracker.db.bak-{stamp}"))
+
+
+def backup_daily() -> Optional[Path]:
+    """Make today's backup if there isn't one, and drop the oldest daily backups."""
+    folder = Path(engine.url.database).parent / "backups"
+    target = folder / f"tracker-{date.today().isoformat()}.db"
+    if target.exists():
+        return None
+    made = _backup_to(target)
+    if made:
+        for old in sorted(folder.glob("tracker-????-??-??.db"))[:-DAILY_BACKUPS_KEPT]:
+            old.unlink()
+    return made
+
+
 def init_db():
+    import app.models  # noqa: F401 - registers the tables
     SQLModel.metadata.create_all(engine)
 
 
@@ -49,6 +88,13 @@ def migrate_db():
 
         # Role-based team capacity has been replaced by per-resource utilisation.
         conn.execute(text("DROP TABLE IF EXISTS capacity"))
+        conn.commit()
+
+        # Everyone with an assignment belongs in the people list.
+        conn.execute(text(
+            "INSERT INTO person (name, weekly_hours) SELECT DISTINCT person, 40 FROM assignment"
+            " WHERE person NOT IN (SELECT name FROM person)"
+        ))
         conn.commit()
 
 
