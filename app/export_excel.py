@@ -20,8 +20,9 @@ def build_export(session: Session) -> io.BytesIO:
         cell.font = Font(bold=True)
 
     for a in assignments:
+        status_str = a.status.value if hasattr(a.status, "value") else str(a.status)
         ws.append([
-            a.person, a.account, a.product, a.status,
+            a.person, a.account, a.product, status_str,
             a.start_date, a.end_date, a.notes, a.effort,
         ])
 

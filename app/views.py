@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -83,7 +83,7 @@ def update_assignment(id: int, body: dict, session: Session = Depends(get_sessio
         a.end_date = _parse_date(body["end_date"])
     if "effort" in body:
         a.effort = float(body["effort"])
-    a.updated_at = datetime.utcnow()
+    a.updated_at = datetime.now(timezone.utc)
     session.add(a)
     session.commit()
     session.refresh(a)

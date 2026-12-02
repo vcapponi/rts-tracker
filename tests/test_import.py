@@ -1,0 +1,118 @@
+from datetime import date
+from io import BytesIO
+from openpyxl import Workbook
+from sqlmodel import Session, create_engine, select
+
+import app.db as db_module
+import app.import_excel as import_module
+from app.models import Assignment, StatusEnum
+
+
+def test_import_exported_format(tmp_path, monkeypatch):
+    test_db = tmp_path / "test.db"
+    test_engine = create_engine(f"sqlite:///{test_db}")
+    monkeypatch.setattr(db_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Tracker"
+    ws.append(["Person", "Account", "Product", "Status", "Start Date", "End Date", "Notes", "Effort"])
+    ws.append(["Alice Smith", "Acme Corp", "Vault", "Confirmed", "2026-06-01", "2026-06-30", "Lead architect", 0.8])
+    ws.append(["Bob Jones", "Beta Bank", "Instana", "Possible", "2026-07-01", "2026-07-31", "", "50%"])
+    ws.append(["", "Gamma LLC", "Turbonomic", "Active", "2026-08-01", "2026-08-31", "", 1.0])
+
+    xlsx_path = tmp_path / "test_import.xlsx"
+    wb.save(xlsx_path)
+
+    import_module.import_xlsx(str(xlsx_path))
+
+    with Session(test_engine) as session:
+        assignments = session.exec(select(Assignment).order_by(Assignment.id)).all()
+        assert len(assignments) == 3
+        
+        # Row 1
+        assert assignments[0].person == "Alice Smith"
+        assert assignments[0].account == "Acme Corp"
+        assert assignments[0].product == "Vault"
+        assert assignments[0].status == StatusEnum.Confirmed
+        assert assignments[0].start_date == date(2026, 6, 1)
+        assert assignments[0].end_date == date(2026, 6, 30)
+        assert assignments[0].effort == 0.8
+
+        # Row 2
+        assert assignments[1].person == "Bob Jones"
+        assert assignments[1].status == StatusEnum.Possible
+        assert assignments[1].effort == 0.5
+
+        # Row 3 (carry-down Bob Jones)
+        assert assignments[2].person == "Bob Jones"
+        assert assignments[2].account == "Gamma LLC"
+        assert assignments[2].status == StatusEnum.Confirmed  # "Active" maps to Confirmed
+        assert assignments[2].effort == 1.0
+
+
+def test_import_legacy_format(tmp_path, monkeypatch):
+    test_db = tmp_path / "test.db"
+    test_engine = create_engine(f"sqlite:///{test_db}")
+    monkeypatch.setattr(db_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Tracker"
+    # Row 1-3 empty or title
+    ws.append(["Title of Sheet"])
+    ws.append([])
+    ws.append([])
+    # Row 4 header
+    ws.append(["Assignee", "Account", "SKU", "Status", "Start Date", "End Date", "Notes"])
+    ws.append(["Charlie", "Delta Inc", "RSA 6M FT Vault", "Definite", "01/06/2026", "30/06/2026", ""])
+    ws.append(["", "Echo Co", "RSE 3M PT Instana", "Probable", "01/07/2026", "31/07/2026", "2 days/week"])
+
+    xlsx_path = tmp_path / "legacy.xlsx"
+    wb.save(xlsx_path)
+
+    import_module.import_xlsx(str(xlsx_path))
+
+    with Session(test_engine) as session:
+        assignments = session.exec(select(Assignment).order_by(Assignment.id)).all()
+        assert len(assignments) == 2
+        assert assignments[0].person == "Charlie"
+        assert assignments[0].product == "Vault"
+        assert assignments[0].status == StatusEnum.Confirmed
+        assert assignments[0].effort == 1.0  # FT
+
+        assert assignments[1].person == "Charlie"  # carry down
+        assert assignments[1].product == "Instana"
+        assert assignments[1].status == StatusEnum.Possible
+        assert assignments[1].effort == 0.4  # 2 days/week = 2/5
+
+
+def test_import_alternative_headers(tmp_path, monkeypatch):
+    test_db = tmp_path / "test.db"
+    test_engine = create_engine(f"sqlite:///{test_db}")
+    monkeypatch.setattr(db_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "engine", test_engine)
+    monkeypatch.setattr(import_module, "DATA_DIR", tmp_path)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Resource", "Client", "Offering", "State", "Start", "End", "Comment", "Allocation"])
+    ws.append(["Diana Prince", "Wayne Enterprises", "Turbonomic", "Committed", "2026-09-01", "2026-09-30", "Full time", "100%"])
+
+    xlsx_path = tmp_path / "alt.xlsx"
+    wb.save(xlsx_path)
+
+    import_module.import_xlsx(str(xlsx_path))
+
+    with Session(test_engine) as session:
+        assignments = session.exec(select(Assignment)).all()
+        assert len(assignments) == 1
+        assert assignments[0].person == "Diana Prince"
+        assert assignments[0].account == "Wayne Enterprises"
+        assert assignments[0].product == "Turbonomic"
+        assert assignments[0].status == StatusEnum.Confirmed
+        assert assignments[0].effort == 1.0
