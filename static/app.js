@@ -84,16 +84,34 @@ function activateTab(name) {
   renderActiveTab();
 }
 
-function renderActiveTab() {
+async function renderActiveTab() {
   const t = state.activeTab;
-  if (t === 'timeline') renderTimeline();
-  if (t === 'capacity') renderCapacity();
+  try {
+    if (t === 'timeline') await renderTimeline();
+    if (t === 'capacity') await renderCapacity();
+  } catch (e) {
+    showLoadError(e);
+  }
+}
+
+// Show failures on the page rather than leaving it stuck on "Loading…"
+function showLoadError(e) {
+  console.error(e);
+  const message = document.createElement('div');
+  message.className = 'empty-state';
+  message.textContent = `Could not load this page: ${e.message}. Please reload and try again.`;
+  el(`tab-${state.activeTab}`).replaceChildren(message);
 }
 
 // ── Load data ──────────────────────────────────────────────────────────────
 async function loadAll() {
-  state.assignments = await api.get('/api/assignments');
-  renderActiveTab();
+  try {
+    state.assignments = await api.get('/api/assignments');
+  } catch (e) {
+    showLoadError(e);
+    return;
+  }
+  await renderActiveTab();
 }
 
 // ── Modal ──────────────────────────────────────────────────────────────────

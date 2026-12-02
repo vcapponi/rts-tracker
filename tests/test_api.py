@@ -168,3 +168,12 @@ def test_ongoing_assignment_is_shown(client):
     assert len(client.get("/api/views/timeline").json()) == 1
     r = client.get("/api/views/capacity?start=2026-06&months=3").json()
     assert r["matrix"]["Alice"] == [50, 50, 50]
+
+
+# --- Browser caching ---
+
+@pytest.mark.parametrize("path", ["/", "/static/app.js", "/static/styles.css", "/api/assignments"])
+def test_browser_must_check_for_newer_version(client, path):
+    r = client.get(path)
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-cache"

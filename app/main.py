@@ -17,6 +17,16 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="RTS Tracker", lifespan=lifespan)
 
+
+
+@app.middleware("http")
+async def revalidate_cached_files(request, call_next):
+    """Make browsers check for a newer version, so an old page never runs against a new API."""
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 app.include_router(router)
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
